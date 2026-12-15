@@ -20,9 +20,9 @@ final class NewFingerprintInbox
             ->whereIntegerInRaw('device_id', $targets->keys()->all())
             ->whereRaw('(is_valid IS NULL OR is_valid = 1) AND DATALENGTH(template_data) > 0')
             ->whereRaw("LEN(employee_code) BETWEEN 1 AND 32 AND employee_code NOT LIKE '%[^0-9]%'")
-            ->whereRaw("LEN(CONVERT(varchar(64), template_index)) = 1 AND TRY_CONVERT(int, template_index) BETWEEN 0 AND 9")
+            ->whereRaw("DATALENGTH(CONVERT(nvarchar(64), template_index)) = 2 AND UNICODE(CONVERT(nvarchar(64), template_index)) BETWEEN 48 AND 57")
             ->select(['id','device_id','employee_code','updated_at'])
-            ->selectRaw("TRY_CONVERT(int, template_index) AS template_index, $hash AS version_hash, ROW_NUMBER() OVER
+            ->selectRaw("UNICODE(CONVERT(nvarchar(64), template_index)) - 48 AS template_index, $hash AS version_hash, ROW_NUMBER() OVER
                 (PARTITION BY employee_code, template_index, $hash ORDER BY id) AS copy_number");
 
         return DB::connection('sqlsrv')->query()->fromSub($versions, 'v')
