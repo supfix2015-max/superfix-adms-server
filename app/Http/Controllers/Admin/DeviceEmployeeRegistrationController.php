@@ -31,6 +31,14 @@ final class DeviceEmployeeRegistrationController extends Controller
             ->header('Cache-Control','private, no-store');
     }
 
+    public function reject(Request $request,int $registration,DeviceEmployeeRegistrationService $service): RedirectResponse
+    {
+        abort_unless(strcasecmp($request->getHost(),'at2.superfix.ae')===0,404);
+        $request->validate(['confirm'=>['required','accepted']]);
+        $service->reject($registration,(int)$request->user()->id);
+        return redirect()->route('admin.employees.device-registration')->with('success','Registration rejected. No directory change.');
+    }
+
     public function approve(Request $request,int $registration,DeviceEmployeeRegistrationService $service): RedirectResponse
     {
         abort_unless(strcasecmp($request->getHost(),'at2.superfix.ae')===0,404);

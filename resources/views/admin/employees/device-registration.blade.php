@@ -44,6 +44,11 @@
                                 <label class="d-block small"><input type="checkbox" name="confirm" value="1" required> I verified the employee identity and badge.</label>
                                 <button class="btn btn-sm btn-success mt-1">Approve registration</button>
                             </form>
+                            <form method="POST" action="{{ route('admin.employees.device-registration.reject',$row->id) }}">
+                                @csrf
+                                <label class="d-block small"><input type="checkbox" name="confirm" value="1" required> Reject this registration and block sync for this badge on this device.</label>
+                                <button class="btn btn-sm btn-outline-danger mt-1">Reject registration</button>
+                            </form>
                         @elseif ($row->state==='duplicate')
                             <span class="small text-danger">Correct ID on device; fingerprint distribution held.</span>
                         @else

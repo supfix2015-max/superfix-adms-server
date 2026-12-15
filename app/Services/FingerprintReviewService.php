@@ -86,9 +86,9 @@ final class FingerprintReviewService
             && base64_decode($data, true) !== false;
     }
 
-    private function sourceFingerprintMatches(EmployeeBiometric $row): bool
+    private function sourceFingerprintMatches(EmployeeBiometric $row, bool $verifiedLink = false): bool
     {
-        if (app(DeviceEmployeeRegistrationService::class)->blocked((string)$row->employee_code,(int)$row->device_id)) return false;
+        if (!$verifiedLink && app(DeviceEmployeeRegistrationService::class)->blocked((string)$row->employee_code,(int)$row->device_id)) return false;
         if (! $row->employee_id) return true; // HR directory must still match exactly.
         $employee = Employee::query()->find($row->employee_id);
         if (! $employee || ! Employee::isSyncEligibleStatus($employee->status)
@@ -121,10 +121,10 @@ final class FingerprintReviewService
         return false;
     }
 
-    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor): int
+    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null): int
     {
         if (! $this->ready()) $this->invalid('Fingerprint review storage must be provisioned first.');
-        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor) {
+        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge) {
             $row = EmployeeBiometric::query()->whereKey($sourceId)->lockForUpdate()->firstOrFail();
             if ($row->biometric_type !== EmployeeBiometric::TYPE_FINGERPRINT
                 || ! hash_equals($this->version($row), $hash)) $this->invalid('Template changed. Refresh and review the new version.');
@@ -142,8 +142,19 @@ final class FingerprintReviewService
                 return 1;
             }
             if ($prior->contains(fn ($r) => $r->state === 'rejected')) $this->invalid('This version was rejected.');
-            if (! $this->validTemplate($row) || ! $this->sourceFingerprintMatches($row)) {
+            $identities=app(FingerprintIdentityService::class);
+            $link=$identities->linkFor($row,$hash);
+            if (! $this->validTemplate($row) || ! $this->sourceFingerprintMatches($row,$link!==null)) {
                 $this->invalid('Fingerprint or employee identity is invalid. Verify enrollment and the HR directory.');
+            }
+            if ($link) {
+                if ($expectedBadge===null) $this->invalid('Review the linked badge on the dashboard before approving.');
+                $row=$identities->forDelivery($row,$link);
+                if (!$this->sourceFingerprintMatches($row)) $this->invalid('Linked employee is blocked or ineligible.');
+                $base['employee_code']=$row->employee_code;
+            }
+            if ($expectedBadge!==null && $expectedBadge!==(string)$row->employee_code) {
+                $this->invalid('Employee assignment changed. Refresh the dashboard.');
             }
             $name = $this->employeeName((string) $row->employee_code);
             $source = Device::query()->find($row->device_id);
@@ -319,6 +330,19 @@ final class FingerprintReviewService
             $job = (clone $queue)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
             if (! $job) return null;
             $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
+            if ($row && (string)$row->employee_code!==(string)$job->employee_code) {
+                $identities=app(FingerprintIdentityService::class);
+                $link=$identities->linkFor($row,trim($job->version_hash));
+                if (!$link || !$this->sourceFingerprintMatches($row,true)) {
+                    $this->setState($job->id,'stale','identity_link_missing');
+                    return null;
+                }
+                try { $row=$identities->forDelivery($row,$link); }
+                catch (ValidationException) {
+                    $this->setState($job->id,'stale','identity_link_changed');
+                    return null;
+                }
+            }
             if (! $row || ! $this->validTemplate($row) || ! $this->sourceFingerprintMatches($row)
                 || ! hash_equals(trim($job->version_hash), $this->version($row))
                 || (int) $row->device_id !== (int) $job->source_device_id

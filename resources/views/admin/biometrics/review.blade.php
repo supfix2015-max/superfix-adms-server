@@ -92,6 +92,9 @@
                                 <summary class="small">Target results</summary>
                                 @foreach ($allHistory as $decision)
                                     <div class="small mt-1"><strong>{{ $targets->firstWhere('id',$decision->target_device_id)?->name ?: $decision->target_serial }}</strong> — {{ str_replace('_',' ',$decision->state) }}
+                                        @if ((string)$decision->employee_code !== (string)$row->employee_code)
+                                            <div>Delivery badge {{ $decision->employee_code }}</div>
+                                        @endif
                                         @if (strtoupper(trim($decision->version_hash)) !== strtoupper(trim((string)$row->version_hash)))<div class="text-secondary">Prior template version</div>@endif
                                         @if ($decision->last_result)<div class="text-secondary">{{ str_replace('_',' ',$decision->last_result) }}</div>@endif
                                         @php($evidence = ($targetEvidence ?? collect())->get($decision->id))

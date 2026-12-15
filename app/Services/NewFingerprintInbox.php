@@ -32,7 +32,8 @@ final class NewFingerprintInbox
                 ->whereColumn('b.finger_slot','v.template_index')
                 ->whereColumn('b.version_hash','v.version_hash'))
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from(FingerprintReviewService::TABLE.' as r')
-                ->whereColumn('r.employee_code','v.employee_code')
+                ->where(fn($match) => $match->whereColumn('r.employee_code','v.employee_code')
+                    ->orWhereColumn('r.source_biometric_id','v.id'))
                 ->whereColumn('r.finger_slot','v.template_index')
                 ->whereColumn('r.version_hash','v.version_hash'));
     }
@@ -45,7 +46,8 @@ final class NewFingerprintInbox
             if ($targets->isEmpty()) return null;
             $pending = $this->pending($targets)->orderByDesc('updated_at')->orderByDesc('id')
                 ->simplePaginate(10, ['*'], 'fingerprints');
-            return compact('targets','pending');
+            $identityReady = app(FingerprintIdentityService::class)->describe($pending->getCollection());
+            return compact('targets','pending','identityReady');
         } catch (\Throwable $e) {
             // Never log biometric payloads or database bindings.
             logger()->warning('Fingerprint inbox unavailable', ['exception'=>get_class($e)]);
@@ -53,9 +55,24 @@ final class NewFingerprintInbox
         }
     }
 
-    public function decide(int $id, string $hash, bool $approve, bool $createUser, int $actor): int
+    public function identity(int $id,string $hash,string $mode,string $code,string $name,
+        ?int $actor=null,?array $preview=null): array
     {
-        return DB::connection('sqlsrv')->transaction(function () use ($id,$hash,$approve,$createUser,$actor) {
+        return DB::connection('sqlsrv')->transaction(function () use ($id,$hash,$mode,$code,$name,$actor,$preview) {
+            EmployeeBiometric::on('sqlsrv')->whereKey($id)->lockForUpdate()->firstOrFail(['id']);
+            $targets = $this->reviews->targets()->keyBy('id');
+            $row = $this->pending($targets)->where('v.id',$id)->where('v.version_hash',$hash)->first();
+            if (!$row || ($actor!==null && (!$preview || (int)$row->device_id!==$preview['device']
+                || (string)$row->employee_code!==$preview['source'] || (int)$row->template_index!==$preview['slot']))) {
+                throw ValidationException::withMessages(['identity'=>'Fingerprint changed or reviewed. Refresh the dashboard.']);
+            }
+            return app(FingerprintIdentityService::class)->resolve($row,$mode,$code,$name,$actor);
+        });
+    }
+
+    public function decide(int $id, string $hash, bool $approve, bool $createUser, int $actor, ?string $expected=null): int
+    {
+        return DB::connection('sqlsrv')->transaction(function () use ($id,$hash,$approve,$createUser,$actor,$expected) {
             EmployeeBiometric::on('sqlsrv')->whereKey($id)->lockForUpdate()->firstOrFail(['id']);
             $targets = $this->reviews->targets()->keyBy('id');
             $row = $this->pending($targets)->where('v.id',$id)->where('v.version_hash',$hash)->first();
@@ -67,7 +84,7 @@ final class NewFingerprintInbox
                 throw ValidationException::withMessages(['devices'=>'No other registered devices available.']);
             }
             return $this->reviews->decide($id,$hash,$approve ? 'approve' : 'reject',
-                $approve ? $ids : [],$approve && $createUser,$actor);
+                $approve ? $ids : [],$approve && $createUser,$actor,$expected);
         }, 3);
     }
 }

@@ -121,18 +121,61 @@ final class BiometricReviewController extends Controller
         ))->header('Cache-Control','private, no-store');
     }
 
+    public function identity(Request $request,int $biometric,\App\Services\NewFingerprintInbox $inbox): Response
+    {
+        $this->guard($request);
+        $data=$request->validate([
+            'version'=>['required','string','regex:/^[A-F0-9]{64}$/D'],
+            'mode'=>['required',Rule::in(['create','link'])],
+            'code'=>['required','string','regex:/^[0-9]{1,32}$/D'],
+            'name'=>['required_if:mode,create','nullable','string','max:40'],
+        ]);
+        $review=$inbox->identity($biometric,$data['version'],$data['mode'],$data['code'],trim($data['name'] ?? ''));
+        $token=bin2hex(random_bytes(24));
+        $request->session()->put('fp_identity',[
+            'review'=>$review,'actor'=>(int)$request->user()->id,'token'=>$token,'expires'=>time()+300,
+        ]);
+        return response()->view('admin.biometrics.confirm-identity',compact('review','token'))
+            ->header('Cache-Control','private, no-store');
+    }
+
+    public function confirmIdentity(Request $request,int $biometric,\App\Services\NewFingerprintInbox $inbox): RedirectResponse
+    {
+        $this->guard($request);
+        $request->validate(['token'=>['required','string'],'confirm'=>['accepted','required']]);
+        $pending=$request->session()->get('fp_identity');
+        $actor=(int)$request->user()->id;
+        $back=redirect()->route('admin.dashboard');
+        if (!$pending || $actor!==$pending['actor'] || $pending['expires']<time()
+            || $biometric!==$pending['review']['id'] || !hash_equals($pending['token'],$request->input('token'))) {
+            return $back->withErrors(['identity'=>'Preview expired or replaced. Verify the identity again.']);
+        }
+        $request->session()->forget('fp_identity');
+        $r=$pending['review'];
+        try {
+            $inbox->identity($biometric,$r['version'],$r['mode'],$r['code'],$r['name'],$actor,$r);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $back->withErrors($e->errors());
+        } catch (\Illuminate\Database\QueryException $e) {
+            return $back->withErrors(['identity'=>'Could not confirm the identity. Check directory and registration status before retrying.']);
+        }
+        return $back->with('fingerprint_result',($r['mode']==='create' ? 'Attendance employee registered: ' : 'Finger linked to badge: ')
+            .$r['code'].'. No fingerprint sent. Review each finger separately.');
+    }
+
     public function inbox(Request $request, int $biometric, \App\Services\NewFingerprintInbox $inbox): RedirectResponse
     {
         $this->guard($request);
         $data = $request->validate([
             'version'=>['required','string','regex:/^[A-F0-9]{64}$/D'],
+            'expected_badge'=>['required_if:action,approve','nullable','string','regex:/^[0-9]{1,32}$/D'],
             'action'=>['required',Rule::in(['approve','reject'])],
             'confirm'=>['required','accepted'],
             'create_user'=>['nullable','boolean'],
         ]);
         $approve = $data['action'] === 'approve';
         $count = $inbox->decide($biometric,$data['version'],$approve,
-            $request->boolean('create_user'),(int)$request->user()->id);
+            $request->boolean('create_user'),(int)$request->user()->id,$data['expected_badge'] ?? null);
         return redirect()->route('admin.dashboard')->with('fingerprint_result',
             $approve ? "$count device decisions recorded. Check delivery status for results." : 'Fingerprint rejected.');
     }
