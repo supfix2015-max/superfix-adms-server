@@ -20,13 +20,13 @@ BEGIN
         PRIMARY KEY (employee_code, finger_slot, version_hash)
     );
     INSERT INTO adms.fingerprint_baseline(employee_code, finger_slot, version_hash)
-    SELECT DISTINCT employee_code, TRY_CONVERT(int, template_index),
+    SELECT DISTINCT employee_code, UNICODE(CONVERT(nvarchar(64), template_index)) - 48,
         CONVERT(varchar(64), HASHBYTES('SHA2_256', CONVERT(varchar(max), template_data)), 2)
     FROM adms.employee_biometrics WITH (TABLOCKX, HOLDLOCK)
     WHERE biometric_type = 'fingerprint' AND DATALENGTH(template_data) > 0
       AND (is_valid IS NULL OR is_valid = 1)
       AND LEN(employee_code) BETWEEN 1 AND 32
-      AND TRY_CONVERT(int, template_index) BETWEEN 0 AND 9;
+      AND DATALENGTH(CONVERT(nvarchar(64), template_index)) = 2 AND UNICODE(CONVERT(nvarchar(64), template_index)) BETWEEN 48 AND 57;
 END
 SQL);
         });
