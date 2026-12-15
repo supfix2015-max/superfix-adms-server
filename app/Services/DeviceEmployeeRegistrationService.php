@@ -56,6 +56,11 @@ final class DeviceEmployeeRegistrationService
 
     private function register(Device $device,string $code,string $name): object
     {
+        $db = DB::connection('sqlsrv');
+        if ($db->selectOne("SELECT OBJECT_ID(N'adms.fingerprint_identity_links',N'U') AS oid")?->oid !== null
+            && $db->table(FingerprintIdentityService::TABLE)->where('source_code',$code)->exists()) {
+            return (object)['state'=>'duplicate','existing_name'=>null];
+        }
         return DB::connection('legacy_sqlsrv_writer')->selectOne(
             'EXEC adms.register_device_employee @badge=?, @name=?, @serial=?',
             [$code,$name,$device->serial_number]
@@ -134,6 +139,40 @@ final class DeviceEmployeeRegistrationService
     {
         return $this->ready() && $this->rows()->where('employee_code',$code)->where('device_id',$deviceId)
             ->whereIn('state',['pending','duplicate','rejected'])->exists();
+    }
+
+    public function createReviewed(Device $device,string $code,string $name,int $actor): void
+    {
+        if (!$this->registered($device) || !self::writableName($name) || !$this->ready()) {
+            throw ValidationException::withMessages(['registration'=>'Verify the device, badge and employee name.']);
+        }
+        $key=['device_id'=>$device->id,'employee_code'=>$code];
+        $rows=$this->rows()->where('employee_code',$code)->lockForUpdate()->get();
+        foreach ($rows as $row) {
+            if (in_array($row->state,['duplicate','rejected'],true) || !self::sameName($row->incoming_name,$name)) {
+                throw ValidationException::withMessages(['registration'=>'Resolve conflicting employee registrations first.']);
+            }
+        }
+        // Directory writes use the existing insert-only procedure and dedicated writer.
+        $result=$this->register($device,$code,$name);
+        if (!in_array($result->state,['registered','existing'],true) || !self::sameName($result->existing_name,$name)) {
+            throw ValidationException::withMessages(['registration'=>'Badge occupied. No existing employee was changed.']);
+        }
+        $values=['state'=>$result->state,'existing_name'=>$result->existing_name,
+            'reviewed_by'=>$actor,'updated_at'=>now('UTC')];
+        if ($rows->contains(fn($row)=>(int)$row->device_id===(int)$device->id)) {
+            $this->rows()->where($key)->update($values);
+        } else {
+            $this->rows()->insert($key+$values+['incoming_name'=>$name,'verified_source'=>false,'created_at'=>now('UTC')]);
+        }
+        $this->repairPlaceholder($code,$name);
+    }
+
+    public function reject(int $id,int $actor): void
+    {
+        $updated=$this->rows()->where('id',$id)->where('state','pending')
+            ->update(['state'=>'rejected','reviewed_by'=>$actor,'updated_at'=>now('UTC')]);
+        if (!$updated) throw ValidationException::withMessages(['registration'=>'Registration already reviewed.']);
     }
 
     public function approve(int $id,int $actor): void

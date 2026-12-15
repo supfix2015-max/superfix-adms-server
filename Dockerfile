@@ -31,6 +31,13 @@ COPY . .
 COPY --from=frontend /src/public/build ./public/build
 RUN mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
   && composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader \
+  && php -l app/Services/FingerprintIdentityService.php \
+  && php -l app/Services/DeviceEmployeeRegistrationService.php \
+  && php -l app/Services/NewFingerprintInbox.php \
+  && php -l app/Services/FingerprintReviewService.php \
+  && php -l app/Http/Controllers/Admin/BiometricReviewController.php \
+  && php -l app/Http/Controllers/Admin/DeviceEmployeeRegistrationController.php \
+  && php docker/check-fingerprint-identity.php \
   && php -l routes/web.php && php -l routes/device.php && php -l app/Http/Middleware/AdmsPilotGate.php \
   && php -l app/Console/Commands/InspectLegacySqlServerCommand.php \
   && php -l app/Console/Commands/AuditLegacyAttendanceCommand.php \
