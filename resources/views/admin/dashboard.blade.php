@@ -5,6 +5,7 @@
 @section('page_subtitle', 'Monitor device health, employee coverage, and today\'s attendance traffic from one control surface.')
 
 @section('content')
+@include('admin.biometrics.new-fingerprints')
     @if (config('legacy_attendance.browser_enabled', false))
         <div class="alert alert-info">
             <i class="bi bi-database me-1"></i>

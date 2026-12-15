@@ -121,6 +121,22 @@ final class BiometricReviewController extends Controller
         ))->header('Cache-Control','private, no-store');
     }
 
+    public function inbox(Request $request, int $biometric, \App\Services\NewFingerprintInbox $inbox): RedirectResponse
+    {
+        $this->guard($request);
+        $data = $request->validate([
+            'version'=>['required','string','regex:/^[A-F0-9]{64}$/D'],
+            'action'=>['required',Rule::in(['approve','reject'])],
+            'confirm'=>['required','accepted'],
+            'create_user'=>['nullable','boolean'],
+        ]);
+        $approve = $data['action'] === 'approve';
+        $count = $inbox->decide($biometric,$data['version'],$approve,
+            $request->boolean('create_user'),(int)$request->user()->id);
+        return redirect()->route('admin.dashboard')->with('fingerprint_result',
+            $approve ? "$count device decisions recorded. Check delivery status for results." : 'Fingerprint rejected.');
+    }
+
     public function decide(Request $request, int $biometric, FingerprintReviewService $service): RedirectResponse
     {
         $this->guard($request);

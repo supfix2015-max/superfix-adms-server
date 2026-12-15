@@ -759,7 +759,7 @@ class ZKTecoService
             'ResLogCount='.config('zkteco.option_res_log_count'),
             'TransTimes='.config('zkteco.option_trans_times'),
             'TransInterval='.config('zkteco.option_trans_interval'),
-            'TransFlag='.config('zkteco.option_trans_flag'),
+            'TransFlag='.$this->fingerprintTransFlag(),
             'TimeZone='.$this->resolveOptionTimezone(),
             'Realtime='.(config('zkteco.option_realtime') ? '1' : '0'),
             'Encrypt='.(config('zkteco.option_encrypt') ? '1' : '0'),
@@ -1052,6 +1052,18 @@ class ZKTecoService
         ];
     }
 
+    private function fingerprintTransFlag(): string
+    {
+        $flags = trim((string) config('zkteco.option_trans_flag'));
+        // Preserve numeric bitmasks used by older firmware.
+        if (preg_match('/^TransData\b/i', $flags)) {
+            foreach (['EnrollFP','ChgFP'] as $flag) {
+                if (!preg_match('/\b'.$flag.'\b/i', $flags)) $flags .= ' '.$flag;
+            }
+        }
+        return $flags;
+    }
+
     private function storeBiometrics(Device $device, array $context, ?array $parsed = null): array
     {
         $parsed ??= $this->payloadParser->parseBiometricPayload($context['raw_body']);
@@ -1166,10 +1178,8 @@ class ZKTecoService
     ): void {
         $employeesToSync = $rows
             ->filter(function (array $row) use ($existingTemplateHashes): bool {
-                if (! in_array($row['biometric_type'], [
-                    EmployeeBiometric::TYPE_FINGERPRINT,
-                    EmployeeBiometric::TYPE_FACE,
-                ], true)) {
+                // Fingerprints must never trigger the legacy automatic sync listener.
+                if ($row['biometric_type'] !== EmployeeBiometric::TYPE_FACE) {
                     return false;
                 }
 

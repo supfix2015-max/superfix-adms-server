@@ -18,6 +18,12 @@ class DashboardController extends Controller
 
     public function index()
     {
+        if (request()->header('X-Fingerprint-Inbox') === '1') {
+            abort_unless(strcasecmp(request()->getHost(), 'at2.superfix.ae') === 0, 404);
+            return response()->view('admin.biometrics.new-fingerprints')
+                ->header('Cache-Control', 'private, no-store');
+        }
+
         if (config('legacy_attendance.browser_enabled', false)) {
             return view('admin.dashboard_sql', app(LegacyDashboardService::class)->overview());
         }
