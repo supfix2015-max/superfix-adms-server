@@ -1,0 +1,39 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\DB;
+
+return new class extends Migration {
+    protected $connection = 'sqlsrv';
+
+    public function up(): void
+    {
+        // One atomic cutover. Do not reset the baseline on a redeploy.
+        DB::connection('sqlsrv')->transaction(function () {
+            DB::connection('sqlsrv')->unprepared(<<<'SQL'
+IF OBJECT_ID(N'adms.fingerprint_baseline', N'U') IS NULL
+BEGIN
+    CREATE TABLE adms.fingerprint_baseline (
+        employee_code nvarchar(64) NOT NULL,
+        finger_slot int NOT NULL,
+        version_hash varchar(64) NOT NULL,
+        PRIMARY KEY (employee_code, finger_slot, version_hash)
+    );
+    INSERT INTO adms.fingerprint_baseline(employee_code, finger_slot, version_hash)
+    SELECT DISTINCT employee_code, TRY_CONVERT(int, template_index),
+        CONVERT(varchar(64), HASHBYTES('SHA2_256', CONVERT(varchar(max), template_data)), 2)
+    FROM adms.employee_biometrics WITH (TABLOCKX, HOLDLOCK)
+    WHERE biometric_type = 'fingerprint' AND DATALENGTH(template_data) > 0
+      AND (is_valid IS NULL OR is_valid = 1)
+      AND LEN(employee_code) BETWEEN 1 AND 32
+      AND TRY_CONVERT(int, template_index) BETWEEN 0 AND 9;
+END
+SQL);
+        });
+    }
+
+    public function down(): void
+    {
+        throw new LogicException('Retain the original fingerprint baseline across application rollbacks.');
+    }
+};

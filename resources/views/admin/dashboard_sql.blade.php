@@ -40,6 +40,7 @@
 @endsection
 
 @section('content')
+@include('admin.biometrics.new-fingerprints')
 <div class="legacy-dashboard">
     <div class="alert {{ $lastDataIsStale ? 'alert-warning' : 'alert-info' }}">
         <i class="bi {{ $lastDataIsStale ? 'bi-exclamation-triangle' : 'bi-shield-check' }} me-2"></i>

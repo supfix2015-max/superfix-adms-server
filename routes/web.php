@@ -28,6 +28,7 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(fun
     Route::get('/employees/device-registration', [DeviceEmployeeRegistrationController::class, 'index'])->name('employees.device-registration');
     Route::post('/employees/device-registration/{registration}', [DeviceEmployeeRegistrationController::class, 'approve'])->whereNumber('registration')->name('employees.device-registration.approve');
     Route::get('/biometrics/review', [BiometricReviewController::class, 'index'])->name('biometrics.review');
+    Route::post('/biometrics/inbox/{biometric}', [BiometricReviewController::class, 'inbox'])->whereNumber('biometric')->name('biometrics.inbox');
     Route::post('/biometrics/review/{biometric}', [BiometricReviewController::class, 'decide'])->whereNumber('biometric')->name('biometrics.decide');
     // AT2-only ZenHR integration; controller enforces host + enable flag.
     // OAuth callback matches the URL registered with ZenHR exactly.
