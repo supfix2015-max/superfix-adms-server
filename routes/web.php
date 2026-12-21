@@ -27,6 +27,7 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(fun
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
     Route::get('/employees/device-registration', [DeviceEmployeeRegistrationController::class, 'index'])->name('employees.device-registration');
     Route::post('/employees/device-registration/{registration}', [DeviceEmployeeRegistrationController::class, 'approve'])->whereNumber('registration')->name('employees.device-registration.approve');
+    Route::match(['get','post'],'/biometrics/inventory', \App\Http\Controllers\Admin\FingerprintInventoryController::class)->name('biometrics.inventory');
     Route::get('/biometrics/review', [BiometricReviewController::class, 'index'])->name('biometrics.review');
     Route::post('/employees/device-registration/{registration}/reject', [DeviceEmployeeRegistrationController::class,'reject'])->whereNumber('registration')->name('employees.device-registration.reject');
     Route::post('/biometrics/inbox/{biometric}/identity', [BiometricReviewController::class,'identity'])->whereNumber('biometric')->name('biometrics.identity');

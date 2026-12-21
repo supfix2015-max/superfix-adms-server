@@ -29,10 +29,11 @@
         <div class="table-responsive">
         <table class="table table-sm align-middle">
             <thead><tr><th>Employee ID</th><th>Name on device</th><th>Existing directory name (at review)</th><th>Source</th><th>Status</th><th>Action</th></tr></thead>
+            @php $nameWarnings = app(\App\Services\FingerprintInventory::class)->warnings($rows); @endphp
             <tbody>
             @forelse ($rows as $row)
-                <tr>
-                    <td><strong>{{ $row->employee_code }}</strong></td>
+                <tr class="{{ isset($nameWarnings[$row->employee_code]) ? 'table-danger' : '' }}">
+                    <td>@if(isset($nameWarnings[$row->employee_code])) <div class="fw-bold text-danger">Name conflict</div> @endif <strong>{{ $row->employee_code }}</strong></td>
                     <td>{{ $row->incoming_name }}</td>
                     <td>{{ $row->existing_name ?? '—' }}</td>
                     <td>{{ $devices->get($row->device_id)?->name ?? 'Device '.$row->device_id }}<div class="small text-secondary">{{ $devices->get($row->device_id)?->serial_number }}</div></td>

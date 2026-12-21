@@ -191,7 +191,12 @@ class ZKTecoService
                         ]);
                         return $preview['hold']?"OK\r\n":$preview['payload']."\r\n";
                     }
-                    $approved = $fingerprintReview->next($device);
+                    $pull = app(FingerprintScan::class)->poll($device,$fingerprintAuthorization);
+                    if ($pull !== null) {
+                        $this->finishRawLog($rawLog,'processed',0,['mode'=>'fingerprint_inventory']);
+                        return $pull."\r\n";
+                    }
+                    $approved = $fingerprintReview->next($device,$fingerprintAuthorization);
                     if ($approved !== null) {
                         $this->finishRawLog($rawLog, 'processed', 1, [
                             'mode'=>'approved_fingerprint_dispatch',
@@ -288,6 +293,14 @@ class ZKTecoService
                 && app(DeviceRosterPreviewService::class)->acknowledge($device,$allReplyRecords)) {
                 $this->finishRawLog($rawLog,'processed',1,['mode'=>'roster_preview_ack']);
                 return "OK\r\n";
+            }
+            if ($allReplyRecords && FingerprintScan::trusted($fingerprintReview->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device)))) {
+                $allReplyRecords = array_values(array_filter($allReplyRecords,
+                    fn($record)=>!app(FingerprintScan::class)->acknowledge($device,$record)));
+                if (!$allReplyRecords) {
+                    $this->finishRawLog($rawLog,'processed',1,['mode'=>'fingerprint_inventory_ack']);
+                    return "OK\r\n";
+                }
             }
             $scopedRecords = array_values(array_filter($allReplyRecords,
                 static fn (array $record): bool => FingerprintReviewService::wireId($record) !== null));
@@ -447,7 +460,7 @@ class ZKTecoService
 
         if ($acceptUserPayload && $userPayload['records'] !== [] && $biometricPayload['records'] !== []) {
             $userResult = $this->syncUsers($device, $context, $userPayload);
-            $biometricResult = $this->storeBiometrics($device, $context, $biometricPayload);
+            $biometricResult = $this->storeBiometrics($device, $context, $biometricPayload, $request);
             $warnings = array_values(array_unique(array_merge($userResult['warnings'], $biometricResult['warnings'])));
             $count = $userResult['count'] + $biometricResult['count'];
 
@@ -469,7 +482,7 @@ class ZKTecoService
         }
 
         if ($biometricPayload['records'] !== []) {
-            return $this->storeBiometrics($device, $context, $biometricPayload);
+            return $this->storeBiometrics($device, $context, $biometricPayload, $request);
         }
 
         if ($observed > 0) {
@@ -1064,16 +1077,15 @@ class ZKTecoService
         return $flags;
     }
 
-    private function storeBiometrics(Device $device, array $context, ?array $parsed = null): array
+    private function storeBiometrics(Device $device, array $context, ?array $parsed = null, ?Request $request = null): array
     {
         $parsed ??= $this->payloadParser->parseBiometricPayload($context['raw_body']);
         if ($parsed['records'] === []) {
             throw new \InvalidArgumentException('Malformed biometric payload');
         }
 
-        $employeeMap = Employee::query()
-            ->whereIn('employee_id', collect($parsed['records'])->pluck('employee_code')->unique()->all())
-            ->get()
+        $employeeMap = collect($parsed['records'])->pluck('employee_code')->unique()->chunk(500)
+            ->flatMap(fn($codes)=>Employee::query()->whereIn('employee_id',$codes->all())->get())
             ->keyBy('employee_id');
 
         $rows = collect($parsed['records'])
@@ -1120,29 +1132,23 @@ class ZKTecoService
             throw new \InvalidArgumentException('No valid biometric records found');
         }
 
-        $existingTemplateHashes = EmployeeBiometric::query()
-            ->whereIn('sync_key', $rows->pluck('sync_key')->all())
-            ->get()
-            ->mapWithKeys(static fn (EmployeeBiometric $biometric): array => [
-                $biometric->sync_key => sha1((string) ($biometric->template_data ?? '')),
+        // SQL Server limits each statement to 2100 parameters.
+        $existingTemplateHashes = collect();
+        foreach ($rows->chunk(100) as $batch) {
+            foreach (EmployeeBiometric::query()->whereIn('sync_key',$batch->pluck('sync_key')->all())
+                ->get(['sync_key','template_data']) as $old) {
+                $existingTemplateHashes->put($old->sync_key,sha1((string)$old->template_data));
+            }
+            EmployeeBiometric::query()->upsert($batch->values()->all(),['sync_key'],[
+                'employee_id','employee_code','biometric_type','template_index','file_name',
+                'is_valid','data_size','template_data','raw_payload','updated_at',
             ]);
-
-        EmployeeBiometric::query()->upsert(
-            $rows->all(),
-            ['sync_key'],
-            [
-                'employee_id',
-                'employee_code',
-                'biometric_type',
-                'template_index',
-                'file_name',
-                'is_valid',
-                'data_size',
-                'template_data',
-                'raw_payload',
-                'updated_at',
-            ]
-        );
+        }
+        $scan = app(FingerprintScan::class);
+        if ($request && $scan->state($device)) {
+            $mode=app(FingerprintReviewService::class)->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device));
+            $scan->observe($device,$parsed['records'],FingerprintScan::trusted($mode));
+        }
 
         $this->dispatchBiometricTemplateStoredEvents($device, $rows, $employeeMap, $existingTemplateHashes);
 
@@ -1816,7 +1822,7 @@ class ZKTecoService
     {
         return collect($metadata)
             ->reject(static function ($value, $key): bool {
-                return in_array(strtolower((string) $key), ['token', 'api_token'], true);
+                return in_array(strtolower((string) $key), ['token', 'api_token', 'tmp', 'template', 'content', 'photo'], true);
             })
             ->map(static fn ($value) => is_string($value) ? trim($value) : $value)
             ->filter(static fn ($value) => $value !== null && $value !== '')
@@ -1919,7 +1925,7 @@ class ZKTecoService
         return RawLog::query()->create([
             'device_id' => $device?->id,
             'endpoint' => $context['endpoint'],
-            'payload' => $context['raw_body'],
+            'payload' => preg_match('/\b(?:TMP|Template|FP PIN)\s*=/i',$context['raw_body']) ? '[biometric upload]' : $context['raw_body'],
             'parsed_data' => $this->filterMetadata($context['metadata']),
             'processing_status' => 'processing',
             'record_count' => 0,

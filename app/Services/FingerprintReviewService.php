@@ -121,10 +121,10 @@ final class FingerprintReviewService
         return false;
     }
 
-    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null): int
+    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null, ?string $fleetName=null): int
     {
         if (! $this->ready()) $this->invalid('Fingerprint review storage must be provisioned first.');
-        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge) {
+        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge, $fleetName) {
             $row = EmployeeBiometric::query()->whereKey($sourceId)->lockForUpdate()->firstOrFail();
             if ($row->biometric_type !== EmployeeBiometric::TYPE_FINGERPRINT
                 || ! hash_equals($this->version($row), $hash)) $this->invalid('Template changed. Refresh and review the new version.');
@@ -157,6 +157,12 @@ final class FingerprintReviewService
                 $this->invalid('Employee assignment changed. Refresh the dashboard.');
             }
             $name = $this->employeeName((string) $row->employee_code);
+            if (app(DeviceEmployeeRegistrationService::class)->ready()) {
+                $badge=(string)$row->employee_code;
+                $identity=app(FingerprintInventory::class)->identities([$badge])[$badge] ?? null;
+                if (!$identity || $identity['conflict']) $this->invalid('Conflicting employee names. Resolve the badge before delivery.');
+            }
+            if ($fleetName!==null && ($name!==$fleetName || $createUser || $link)) $this->invalid('Employee changed during fleet review.');
             $source = Device::query()->find($row->device_id);
             if (! $source || ! $this->registered($source)) $this->invalid('The source device is not in the authorized original roster.');
             $targets = $this->targets()->keyBy('id');
@@ -185,7 +191,7 @@ final class FingerprintReviewService
                 $this->rows()->insert($base + [
                     'target_device_id'=>$id,'target_serial'=>$target->serial_number,'user_name'=>$name,
                     'state'=>$state ?? ($createUser ? 'pending_user' : 'pending_fp'),
-                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : null,
+                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : ($fleetName!==null ? 'fleet_review' : null),
                 ]);
                 $added++;
             }
@@ -316,7 +322,7 @@ final class FingerprintReviewService
         ]);
     }
 
-    public function next(Device $device): ?array
+    public function next(Device $device, ?string $mode=null): ?array
     {
         if (! $this->ready() || ! $this->registered($device)) return null;
         return $this->db()->transaction(function () use ($device) {
@@ -329,6 +335,7 @@ final class FingerprintReviewService
             if ((clone $queue)->whereIn('state',['sent_user','sent_fp'])->exists()) return null;
             $job = (clone $queue)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
             if (! $job) return null;
+            if ($job->last_result==='fleet_review' && !FingerprintScan::trusted($mode)) return null;
             $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
             if ($row && (string)$row->employee_code!==(string)$job->employee_code) {
                 $identities=app(FingerprintIdentityService::class);
@@ -359,6 +366,20 @@ final class FingerprintReviewService
             if (app(DeviceEmployeeRegistrationService::class)->blocked((string)$row->employee_code,(int)$device->id)) {
                 $this->setState($job->id,'conflict','employee_registration_conflict');
                 return null;
+            }
+            if ($job->last_result==='fleet_review') {
+                $code=(string)$job->employee_code;
+                $inventory=app(FingerprintInventory::class);
+                $identity=$inventory->identities([$code])[$code] ?? null;
+                $changed=EmployeeBiometric::query()->where('employee_code',$code)
+                    ->where('template_index',(string)$job->finger_slot)->where('biometric_type','fingerprint')
+                    ->whereIn('device_id',$this->targets()->pluck('id')->all())
+                    ->where(fn($q)=>$q->where('is_valid',0)->orWhereNull('template_data')
+                        ->orWhereRaw(self::HASH_SQL.' <> ?', [trim($job->version_hash)]))->exists();
+                if (!$identity || $identity['hold'] || $changed) {
+                    $this->setState($job->id,'conflict','fleet_identity_or_version_changed');
+                    return null;
+                }
             }
             if ($this->algorithmMismatch($source,$device)) {
                 $this->setState($job->id,'conflict','algorithm_mismatch');

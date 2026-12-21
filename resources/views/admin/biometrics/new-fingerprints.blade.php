@@ -1,5 +1,5 @@
 @if(strcasecmp(request()->getHost(), 'at2.superfix.ae') === 0)
-@php($inbox = app(\App\Services\NewFingerprintInbox::class)->dashboard())
+@php $inbox = app(\App\Services\NewFingerprintInbox::class)->dashboard(); @endphp
 <section class="card mb-4" id="fingerprint-inbox">
     <div class="card-body">
         <div class="d-flex justify-content-between align-items-center mb-2">
@@ -25,10 +25,11 @@
             <p class="small text-muted">Approve to queue all other registered devices. Offline devices wait for an authorized poll. Conflicts are held for review.</p>
             <div class="table-responsive"><table class="table align-middle">
                 <thead><tr><th>Employee ID</th><th>Finger slot</th><th>Source</th><th>Last received</th><th>Decision</th></tr></thead>
-                <tbody>
+                @php $nameWarnings = app(\App\Services\FingerprintInventory::class)->warnings($inbox['pending']); @endphp
+            <tbody>
                 @foreach($inbox['pending'] as $fp)
-                    <tr>
-                        <td>
+                    <tr class="{{ isset($nameWarnings[$fp->employee_code]) ? 'table-danger' : '' }}">
+                        <td>@if(isset($nameWarnings[$fp->employee_code])) <div class="fw-bold text-danger">Name conflict</div> @endif 
                             <strong>{{ $fp->employee_code }}</strong>
                             @if($fp->directory_code !== (string)$fp->employee_code)
                                 <div class="small text-primary">Linked to {{ $fp->directory_code }}</div>

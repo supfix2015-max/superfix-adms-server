@@ -91,6 +91,17 @@
         ],
     ];
 
+    if (strcasecmp(request()->getHost(),'at2.superfix.ae')===0) {
+        array_splice($navGroups,1,0,[[
+            'id'=>'fingerprint-management','label'=>'Fingerprint Management','icon'=>'bi-fingerprint',
+            'children'=>[
+                ['label'=>'Branch inventory','icon'=>'bi-grid-3x3','route'=>route('admin.biometrics.inventory'),'matches'=>['admin.biometrics.inventory']],
+                ['label'=>'New fingerprints','icon'=>'bi-inbox','route'=>route('admin.dashboard').'#fingerprint-inbox','matches'=>[]],
+                ['label'=>'Delivery status','icon'=>'bi-arrow-repeat','route'=>route('admin.biometrics.review',['tab'=>'sync']),'matches'=>['admin.biometrics.review']],
+            ],
+        ]]);
+    }
+
     // The ZenHR connector belongs to AT2 only; never show it in AT1.
     if (config('zenhr.enabled', false) && request()->getHost() === 'at2.superfix.ae') {
         $navGroups[] = [

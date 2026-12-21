@@ -57,6 +57,7 @@
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle">
             <thead><tr><th>Employee</th><th>Source device</th><th>Finger slot</th><th>Received (Dubai)</th><th>Status / targets</th><th>Review</th></tr></thead>
+            @php $nameWarnings = app(\App\Services\FingerprintInventory::class)->warnings($rows); @endphp
             <tbody>
             @forelse ($rows as $row)
                 @php
@@ -67,8 +68,8 @@
                     $valid = $row->has_template && $row->is_valid !== false && preg_match('/^[0-9]$/D', (string)$row->template_index) === 1;
                     $selectable = $targets->filter(fn ($t) => (int)$t->id !== (int)$row->device_id && !$history->contains(fn ($d) => (int)$d->target_device_id === (int)$t->id));
                 @endphp
-                <tr>
-                    <td><strong>{{ $row->employee_code }}</strong><div>{{ $directoryNames->get($row->employee_code) ?: ($row->employee?->name ?: 'Verify against HR directory') }}</div></td>
+                <tr class="{{ isset($nameWarnings[$row->employee_code]) ? 'table-danger' : '' }}">
+                    <td>@if(isset($nameWarnings[$row->employee_code])) <div class="fw-bold text-danger">Name conflict</div> @endif <strong>{{ $row->employee_code }}</strong><div>{{ $directoryNames->get($row->employee_code) ?: ($row->employee?->name ?: 'Verify against HR directory') }}</div></td>
                     <td>{{ $row->device?->name ?: 'Device '.$row->device_id }}<div class="small text-secondary">{{ $row->device?->serial_number }}</div></td>
                     <td>{{ $row->template_index ?? '—' }}</td>
                     <td class="text-nowrap">{{ $row->created_at?->copy()->timezone('Asia/Dubai')->format('Y-m-d H:i:s') ?? '—' }}<div class="small text-secondary">Updated: {{ $row->updated_at?->copy()->timezone('Asia/Dubai')->format('Y-m-d H:i:s') ?? '—' }}</div></td>

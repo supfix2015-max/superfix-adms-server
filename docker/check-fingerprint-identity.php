@@ -19,8 +19,11 @@ foreach (['id'=>3,'device_id'=>4,'employee_code'=>'1','template_index'=>'7','tem
         throw new RuntimeException("Stale fingerprint link accepted for $key.");
     }
 }
+foreach (['Services/FingerprintScan','Services/FingerprintInventory','Http/Controllers/Admin/FingerprintInventoryController'] as $class) {
+    token_get_all(file_get_contents(__DIR__."/../app/$class.php"),TOKEN_PARSE);
+}
 $compiler=new BladeCompiler(new Filesystem(),sys_get_temp_dir());
-foreach (['biometrics/confirm-identity','biometrics/new-fingerprints','biometrics/review','employees/device-registration'] as $view) {
+foreach (['biometrics/inventory','layout','biometrics/confirm-identity','biometrics/new-fingerprints','biometrics/review','employees/device-registration'] as $view) {
     $blade=file_get_contents(__DIR__."/../resources/views/admin/$view.blade.php");
     token_get_all($compiler->compileString($blade),TOKEN_PARSE);
 }
