@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Services\AttendancePush\FingerprintCommands;
+
 use App\Models\Device;
 use App\Models\Employee;
 use App\Models\EmployeeBiometric;
@@ -434,7 +436,14 @@ final class FingerprintReviewService
                     $this->setState($job->id,'failed','invalid_template_size');
                     return null;
                 }
-                $payload = "C:$wire:DATA UPDATE FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}\tSize=$size\tValid=1\tTMP={$row->template_data}";
+                try {
+                    $payload = FingerprintCommands::transfer(
+                        $wire, (string)$job->employee_code, (int)$job->finger_slot, (string)$row->template_data, $size
+                    );
+                } catch (\InvalidArgumentException) {
+                    $this->setState($job->id,'failed','invalid_fingerprint_command');
+                    return null;
+                }
             }
             $this->setState($job->id,$isUser?'sent_user':'sent_fp',$enrollment?'enrollment':null,true);
             return ['id'=>$wire,'kind'=>$isUser?'USERINFO':'FINGERTMP','payload'=>$payload];

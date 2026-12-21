@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Services\AttendancePush\FingerprintCommands;
+
 final class EnrollmentProtocol
 {
     public const ACTIVE=['queue_user','user_sent','queue_finger','finger_sent','await_upload','await_ack'];
@@ -21,7 +23,7 @@ final class EnrollmentProtocol
         $wire=self::wire($job->id,$job->state==='queue_finger');
         return match ($job->state) {
             'queue_user'=>"C:$wire:DATA UPDATE USERINFO PIN={$job->badge}\tName={$job->employee_name}\tPri=0",
-            'queue_finger'=>"C:$wire:ENROLL_FP PIN={$job->badge}\tFID={$job->finger}\tRETRY=3\tOVERWRITE=0",
+            'queue_finger'=>FingerprintCommands::enroll($wire, (string)$job->badge, (int)$job->finger),
         };
     }
 

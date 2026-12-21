@@ -1,5 +1,6 @@
 <?php
 use App\Services\EnrollmentProtocol as Protocol;
+require_once __DIR__.'/../app/Services/AttendancePush/FingerprintCommands.php';
 require_once __DIR__.'/../app/Services/EnrollmentProtocol.php';
 (function () {
     $check=static function ($v) { if (!$v) throw new RuntimeException('Enrollment protocol test failed'); };
