@@ -179,7 +179,11 @@ class ZKTecoService
             // Only the separate, explicitly approved fingerprint ledger may
             // dispatch here. General command dispatch remains unchanged/OFF.
             $fingerprintReview = app(FingerprintReviewService::class);
-            $fingerprintAuthorization = $fingerprintReview->authorizationMode($request, $device, $this->hasAuthenticatedDeviceToken($request, $device));
+            $reason=null;
+            $fingerprintAuthorization = $fingerprintReview->authorizationMode($request, $device, $this->hasAuthenticatedDeviceToken($request, $device),$reason);
+            if ($fingerprintAuthorization===null) {
+                app(FingerprintScan::class)->hold($device,$reason ?? 'Not authorized');
+            }
             if ($fingerprintAuthorization !== null) {
                 try {
                     $preview = app(DeviceRosterPreviewService::class)->poll($device);
@@ -294,9 +298,10 @@ class ZKTecoService
                 $this->finishRawLog($rawLog,'processed',1,['mode'=>'roster_preview_ack']);
                 return "OK\r\n";
             }
-            if ($allReplyRecords && FingerprintScan::trusted($fingerprintReview->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device)))) {
+            $scanMode=$fingerprintReview->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device));
+            if ($allReplyRecords && $scanMode!==null) {
                 $allReplyRecords = array_values(array_filter($allReplyRecords,
-                    fn($record)=>!app(FingerprintScan::class)->acknowledge($device,$record)));
+                    fn($record)=>!app(FingerprintScan::class)->acknowledge($device,$record,$scanMode)));
                 if (!$allReplyRecords) {
                     $this->finishRawLog($rawLog,'processed',1,['mode'=>'fingerprint_inventory_ack']);
                     return "OK\r\n";
@@ -1084,6 +1089,21 @@ class ZKTecoService
             throw new \InvalidArgumentException('Malformed biometric payload');
         }
 
+        $scan=app(FingerprintScan::class);
+        $window=$scan->state($device);
+        $staged=0;
+        if (FingerprintScan::windowOpen($window)) {
+            [$fingers,$other]=collect($parsed['records'])->partition(fn($r)=>$r['biometric_type']==='fingerprint');
+            if ($fingers->isNotEmpty()) {
+                $scan->stage($device,$window['wire'],$fingers->all());
+                $staged=$fingers->count();
+                $parsed['records']=$other->values()->all();
+                if (!$parsed['records']) {
+                    return ['type'=>'preliminary_inventory','count'=>$staged,'warnings'=>[],
+                        'metadata'=>['preliminary'=>true],'response'=>"OK:$staged\r\n"];
+                }
+            }
+        }
         $employeeMap = collect($parsed['records'])->pluck('employee_code')->unique()->chunk(500)
             ->flatMap(fn($codes)=>Employee::query()->whereIn('employee_id',$codes->all())->get())
             ->keyBy('employee_id');
@@ -1166,13 +1186,13 @@ class ZKTecoService
 
         return [
             'type' => 'biometric',
-            'count' => $rows->count(),
+            'count' => ($rows->count()+$staged),
             'warnings' => $parsed['errors'],
             'metadata' => [
                 'table' => $context['table'] ?? 'OPERLOG',
                 'warnings' => $parsed['errors'],
             ],
-            'response' => 'OK:'.$rows->count()."\r\n",
+            'response' => 'OK:'.($rows->count()+$staged)."\r\n",
         ];
     }
 

@@ -62,6 +62,12 @@ final class FingerprintInventory
 
     public static function status(array $scan, string $key, ?string $stored, ?string $decision): string
     {
+        if (FingerprintScan::preliminary($scan)) {
+            if (isset($scan['reported'][$key])) {
+                return $stored!==null && $stored!==$scan['reported'][$key] ? 'Check version' : 'Reported';
+            }
+            return $stored!==null ? 'Stored' : ($decision ?? 'Unverified');
+        }
         if ($stored !== null) {
             if ($stored==='') return 'Invalid';
             return ($scan['seen'][$key] ?? null)===$stored ? 'Present' : 'Stored';
@@ -90,8 +96,18 @@ final class FingerprintInventory
             $groups[$key]['slot']=$r->template_index;
             $groups[$key]['copies'][$r->device_id]=$valid ? $hash : '';
             $groups[$key]['versions'][$valid ? $hash : 'invalid']=true;
-            if ($valid && ($scans[$r->device_id]['seen'][$key] ?? null)===$hash && !$scans[$r->device_id]['invalid']) {
+            if ($valid && !FingerprintScan::preliminary($scans[$r->device_id]) && ($scans[$r->device_id]['seen'][$key] ?? null)===$hash && !$scans[$r->device_id]['invalid']) {
                 $sources[$key] ??= [(int)$r->id,$hash,(int)$r->device_id];
+            }
+        }
+        foreach ($scans as $scan) {
+            if (!FingerprintScan::preliminary($scan)) continue;
+            foreach ($scan['reported'] as $key=>$hash) {
+                [$code,$slot]=explode(':',$key,2);
+                $groups[$key]['code']=$code;
+                $groups[$key]['slot']=$slot;
+                $groups[$key]['versions'][$hash]=true;
+                $groups[$key]['preliminary']=true;
             }
         }
         foreach ($db->table(FingerprintReviewService::TABLE)->orderBy('id')
@@ -112,6 +128,7 @@ final class FingerprintInventory
                 $identity['conflict']=>'Name conflict',
                 $identity['hold']=>'Verify employee',
                 $mixed=>'Slot conflict / invalid',
+                !$source && !empty($group['preliminary'])=>'Verify source',
                 !$source=>'Await source upload',
                 isset($rejected[$key][$source[1]])=>'Rejected',
                 default=>'',

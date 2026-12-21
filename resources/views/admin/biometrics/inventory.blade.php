@@ -22,8 +22,14 @@
             onsubmit="return confirm('Request a new inventory from all registered devices? Previous scan confirmations will reset for restarted scans.')">
             @csrf
             <button class="btn btn-outline-primary" name="action" value="collect">Collect from all branches</button>
+            @if(config('zkteco.fingerprint_review_serial_only'))
+            <button class="btn btn-outline-secondary" name="action" value="preview">Collect with serial preview</button>
+            @endif
         </form>
     </div>
+    @if(config('zkteco.fingerprint_review_serial_only'))
+    <p class="small mt-2">Serial preview requests a read from allowlisted terminals. Reported slots are temporary and cannot authorize delivery. New enrollments during capture may be staged too. Avoid enrolling during capture and recheck afterward.</p>
+    @endif
     <details class="mt-3" @if(!$total) open @endif>
         <summary>Check device responses and confirm counts</summary>
         <p class="small mt-2">Enter the total enrolled fingers shown on each terminal after uploads stop. A command acknowledgment alone does not verify completeness. Scans expire after 24 hours.</p>
@@ -33,10 +39,12 @@
         @foreach($devices as $d)
             @php($s=$scans[$d->id])
             <tr><td>{{ $d->name }} <small>{{ $d->serial_number }}</small></td><td>{{ $d->status }}</td>
-            <td>{{ !$s ? 'No scan' : (!$s['sent'] ? 'Waiting for verified poll' : ($s['invalid'] ? 'Check upload' : ($s['ack']===null ? 'Await ACK' : 'ACK '.$s['ack']))) }}</td>
-            <td>{{ count($s['seen'] ?? []) }}</td>
+            <td>{{ \App\Services\FingerprintScan::label($s) }}</td>
+            <td>{{ count($s['reported'] ?? []) + count($s['seen'] ?? []) }}</td>
             <td>
-            @if(!empty($s['confirmed']))
+            @if(\App\Services\FingerprintScan::preliminary($s))
+                {{ \App\Services\FingerprintScan::windowOpen($s) ? 'Capturing · no sync' : 'Preview only' }}
+            @elseif(!empty($s['confirmed']))
                 Verified
             @elseif(\App\Services\FingerprintScan::confirmable($s,count($s['seen'] ?? [])))
                 <form method="post" class="d-flex gap-2" action="{{ route('admin.biometrics.inventory') }}">
@@ -66,7 +74,7 @@
             </select></div>
         @endforeach
         <div class="col-md-2"><select class="form-select" name="show" aria-label="Filter">
-            @foreach(['all'=>'All slots','missing'=>'Missing','conflict'=>'Name conflicts','held'=>'Held','ready'=>'Ready to sync','unverified'=>'Unverified'] as $v=>$label)
+            @foreach(['all'=>'All slots','reported'=>'Reported by serial','missing'=>'Missing','conflict'=>'Name conflicts','held'=>'Held','ready'=>'Ready to sync','unverified'=>'Unverified'] as $v=>$label)
                 <option value="{{ $v }}" @selected($show===$v)>{{ $label }}</option>
             @endforeach
         </select></div>
@@ -88,7 +96,7 @@
             </form>
         @endif
     </div>
-    <p class="small text-muted mt-2">Present = received in this scan. Stored = older server record. Missing = verified gap. Unverified = incomplete scan. Delivery states such as done still need a fresh scan. Red rows have conflicting names.</p>
+    <p class="small text-muted mt-2">Reported = preliminary serial response. Present = verified upload. Stored = older server record. Missing = verified gap. Unverified = incomplete scan. Delivery states such as done still need a fresh scan. Red rows have conflicting names.</p>
     <div class="table-responsive" style="max-height:65vh">
     <table class="table table-bordered table-sm align-middle text-nowrap">
         <thead class="sticky-top table-light"><tr><th>Employee ID / names</th><th>Finger</th><th>Review</th><th>Missing</th>

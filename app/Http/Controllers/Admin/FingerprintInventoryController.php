@@ -16,13 +16,13 @@ final class FingerprintInventoryController extends Controller
         abort_unless(strcasecmp($request->getHost(),'at2.superfix.ae')===0,404);
         $actor=(int)$request->user()->getAuthIdentifier();
         $post=$request->isMethod('post');
-        $action=$post ? $request->validate(['action'=>'required|in:collect,confirm,sync'])['action'] : '';
+        $action=$post ? $request->validate(['action'=>'required|in:collect,preview,confirm,sync'])['action'] : '';
         $back=fn($message)=>redirect()->route('admin.biometrics.inventory')->with('fleet_status',$message);
-        if ($action==='collect') {
+        if (in_array($action,['collect','preview'],true)) {
             if (!config('zkteco.fingerprint_review_dispatch')) return $back('Fingerprint polling is disabled.');
             $count=0;
-            foreach ($review->targets() as $device) $count+=(int)$scan->start($device,$actor);
-            return $back("Queued $count read requests. Waiting for authenticated device polls.");
+            foreach ($review->targets() as $device) $count+=(int)$scan->start($device,$actor,$action==='preview');
+            return $back("Queued $count read requests. Refresh to see device responses.");
         }
         if ($action==='confirm') {
             $data=$request->validate(['device'=>'required|integer','wire'=>'required|integer','count'=>'required|integer|min:0']);
@@ -34,7 +34,7 @@ final class FingerprintInventoryController extends Controller
 
         $data=$inventory->snapshot();
         $request->validate(['q'=>'nullable|string|max:80','from'=>'nullable|integer','to'=>'nullable|integer',
-            'show'=>'nullable|in:all,missing,conflict,held,ready,unverified','page'=>'nullable|integer|min:1']);
+            'show'=>'nullable|in:all,missing,conflict,held,ready,unverified,reported','page'=>'nullable|integer|min:1']);
         $query=trim((string)$request->input('q'));
         $from=(int)$request->input('from');
         $to=(int)$request->input('to');
@@ -44,6 +44,7 @@ final class FingerprintInventoryController extends Controller
             if ($from && ($r['cells'][$from] ?? null)!=='Present') return false;
             if ($to && !in_array($to,$r['missing'],true)) return false;
             return match ($show) {
+                'reported'=>in_array('Reported',$r['cells'],true) || in_array('Check version',$r['cells'],true),
                 'missing'=>!empty($r['missing']),
                 'conflict'=>$r['identity']['conflict'],
                 'held'=>$r['reason']!=='',

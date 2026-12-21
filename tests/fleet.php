@@ -29,4 +29,16 @@ checkFleet(Inventory::status($scan,'001:6',null,null)==='Check','Inconsistent sn
 checkFleet(Inventory::status($scan,'001:7',null,'unknown')==='unknown','Timeout never retries');
 checkFleet(Inventory::status($scan,'001:7',null,'done')==='done','ACK is separate');
 checkFleet(Inventory::status($scan,'001:7','',null)==='Invalid','Invalid slot');
+$legacy=$scan+['mode'=>'serial_only_unverified','reported'=>['001:6'=>'ABC'],'preview'=>true];
+checkFleet(!Scan::permitsRead($scan,'serial_only_unverified'),'Existing queued request stays strict');
+checkFleet(Scan::permitsRead($legacy,'serial_only_unverified'),'Opted-in preliminary request');
+checkFleet(!Scan::permitsRead($legacy,null),'Denied poll');
+checkFleet(!Scan::permitsRead($legacy,'unknown'),'Unknown poll');
+checkFleet(!Scan::confirmable($legacy,1),'Cannot confirm preliminary result');
+checkFleet(Inventory::status($legacy,'001:6',null,null)==='Reported','Reported slot');
+checkFleet(Inventory::status($legacy,'001:6','DEF',null)==='Check version','Preliminary mismatch');
+checkFleet(Inventory::status($legacy,'001:7',null,null)==='Unverified','No preliminary gap');
+checkFleet(Scan::windowOpen($legacy),'Preliminary capture');
+checkFleet(!Scan::windowOpen(array_replace($legacy,['sent'=>time()-1000])),'Late response');
+checkFleet(Scan::label(['sent'=>0,'hold'=>'serial_not_allowlisted'])==='serial_not_allowlisted','Reason');
 echo "$checks inventory checks passed\n";
