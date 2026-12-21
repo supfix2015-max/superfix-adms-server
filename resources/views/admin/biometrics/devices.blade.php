@@ -113,7 +113,7 @@
 @endif
 <div class="table-responsive">
 <table class="table align-middle table-sm">
-<thead><tr><th>Branch / serial</th><th>Approval</th><th>Connection</th><th>Observed IP</th><th>Users</th><th>Prints</th><th>Enrollment</th><th></th></tr></thead>
+<thead><tr><th>Branch / serial</th><th>Approval</th><th>Connection</th><th>Last observed IP</th><th>Users</th><th>Prints</th><th>Enrollment</th><th></th></tr></thead>
 <tbody>
 @forelse($rows as $item)
 @php
@@ -124,8 +124,8 @@
     <td><strong>{{ $item['branch'] ?: 'Unassigned' }}</strong><br>{{ $item['serial'] }}<br><small>{{ $item['model'] }}</small></td>
     <td>{{ ucfirst($item['state']) }}<br><small>{{ $item['original']?'Original roster':'ADMS only' }}</small></td>
     <td>{{ $item['online']?'Online':'—' }}<br><small>{{ $r?->last_contact ? gmdate('d M H:i',$r->last_contact).' UTC' : ($d?->last_seen?->diffForHumans() ?? 'No contact') }}</small></td>
-    <td>{{ $r?->last_ip ?? '—' }}
-        @if($r?->previous_ip)<br><small>Previous {{ $r->previous_ip }}</small>@endif
+    <td>{{ in_array($r?->last_ip,config('zkteco.registry_proxies',[]),true) ? 'Waiting for forwarded IP' : ($r?->last_ip ?? '—') }}
+        @if($r?->previous_ip && !in_array($r->previous_ip,config('zkteco.registry_proxies',[]),true))<br><small>Previous {{ $r->previous_ip }}</small>@endif
         @if($item['alert'])<br><strong>Rapid IP change</strong>@endif
     </td>
     <td>{{ $item['info']['users'] ?? '—' }}</td><td>{{ $item['info']['prints'] ?? '—' }}</td>

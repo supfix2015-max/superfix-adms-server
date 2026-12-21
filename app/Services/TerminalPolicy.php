@@ -21,10 +21,11 @@ final class TerminalPolicy
         return (bool)($row->$right ?? false);
     }
 
-    public static function change(?object $row,string $ip,int $now): ?string
+    public static function change(?object $row,string $ip,int $now,array $proxies=[]): ?string
     {
         if (!$row?->last_ip) return 'first_contact';
         if ($ip===$row->last_ip) return null;
+        if (in_array($row->last_ip,$proxies,true)) return 'forwarded_ip_baseline';
         return $now-(int)$row->last_contact<=120?'rapid_ip_change':'ip_change';
     }
 

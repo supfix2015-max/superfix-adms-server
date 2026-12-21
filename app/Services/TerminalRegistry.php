@@ -60,23 +60,26 @@ final class TerminalRegistry
         $request->attributes->set('terminal_policy',$row);
         $request->attributes->set('terminal_local_only',!$legacy);
         if (!TerminalPolicy::valid($serial) || !in_array($request->path(),['iclock/getrequest','iclock/cdata'],true)) return $admit;
+        $proxies=config('zkteco.registry_proxies',[]);
         $ip=FingerprintReviewService::verifiedSourceIp((string)$request->server('REMOTE_ADDR'),
-            (string)$request->header('X-Forwarded-For',''),config('zkteco.fingerprint_review_trusted_proxies',[]));
-        if (!$ip || ($row && $row->last_ip===$ip && time()-(int)$row->last_contact<45)) return $admit;
+            (string)$request->header('X-Forwarded-For',''),$proxies);
+        if ($row && (!$ip || $row->last_ip===$ip) && time()-(int)$row->last_contact<45) return $admit;
         if (!$row && !$legacy && !config('zkteco.auto_register_devices',false)) return false;
         if (!$admit && !Cache::store('file')->add('terminal-seen:'.hash('sha256',$serial),true,45)) return false;
         try {
-            self::db()->transaction(function () use ($ip,$serial,$legacy) {
+            self::db()->transaction(function () use ($ip,$serial,$legacy,$proxies) {
                 $row=self::rows()->where('serial',$serial)->lockForUpdate()->first();
                 if (!$row) {
                     if (!$legacy && self::rows()->where('state','pending')->count()>=100) return;
                     self::rows()->insert(['serial'=>$serial,'state'=>$legacy?'inherited':'pending']);
                 } elseif ($row->serial!==$serial || in_array($row->state,['paused','rejected'],true)) return;
                 $now=time();
-                $event=TerminalPolicy::change($row,$ip,$now);
-                $patch=['last_contact'=>$now,'last_ip'=>$ip];
+                // Missing forwarding metadata must not interrupt device discovery or erase a prior observation.
+                $event=$ip ? TerminalPolicy::change($row,$ip,$now,$proxies) : null;
+                $patch=['last_contact'=>$now];
+                if ($ip) $patch['last_ip']=$ip;
                 if ($event) {
-                    $patch['previous_ip']=$row?->last_ip;
+                    $patch['previous_ip']=$event==='forwarded_ip_baseline' ? null : $row?->last_ip;
                     if ($event==='rapid_ip_change') $patch['overlap_at']=$now;
                     self::audit($serial,$event,($row?->last_ip ?? '—').' → '.$ip);
                 }
