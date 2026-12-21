@@ -62,10 +62,36 @@ final class DeviceEmployeeRegistrationService
             && $db->table(FingerprintIdentityService::TABLE)->where('source_code',$code)->exists()) {
             return (object)['state'=>'duplicate','existing_name'=>null];
         }
-        return DB::connection('legacy_sqlsrv_writer')->selectOne(
-            'EXEC adms.register_device_employee @badge=?, @name=?, @serial=?',
-            [$code,$name,$device->serial_number]
-        );
+        // The procedure commits independently. If a previous request reached
+        // the directory but not the review ledger, reconcile the exact match.
+        $existing=DB::connection('legacy_sqlsrv')->table('dbo.Employee')
+            ->where('BadgeNumber',$code)->limit(2)->get(['BadgeNumber','NAME']);
+        if ($existing->isNotEmpty()) {
+            $row=$existing->first();
+            $match=$existing->count()===1 && trim((string)$row->BadgeNumber)===$code
+                && self::sameName($row->NAME,$name);
+            return (object)['state'=>$match?'existing':'duplicate','existing_name'=>$row->NAME];
+        }
+        try {
+            $result=DB::connection('legacy_sqlsrv_writer')->selectOne(
+                'EXEC adms.register_device_employee @badge=?, @name=?, @serial=?',
+                [$code,$name,$device->serial_number]
+            );
+        } catch (\Illuminate\Database\QueryException $e) {
+            $number=(int)($e->errorInfo[1] ?? 0);
+            logger()->warning('Employee registration procedure failed',['sql_number'=>$number]);
+            $reason=match ($number) {
+                15517=>'Registration failed: SQL Server could not switch execution context. Ask the DBA to check the registration procedure.',
+                229=>'Registration failed: check the writer permission on the registration procedure.',
+                default=>'Directory write could not be confirmed. Check the directory and registration status before retrying.',
+            };
+            throw ValidationException::withMessages(['registration'=>$reason]);
+        }
+        if (!in_array($result->state ?? null,['registered','existing','duplicate'],true)
+            || ($result->state!=='duplicate' && !self::sameName($result->existing_name ?? null,$name))) {
+            throw ValidationException::withMessages(['registration'=>'Unexpected registration response. Check the directory before retrying.']);
+        }
+        return $result;
     }
 
     private function repairPlaceholder(string $code,string $name): void

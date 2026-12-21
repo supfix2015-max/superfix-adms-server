@@ -25,7 +25,7 @@ END;
 GO
 CREATE OR ALTER PROCEDURE adms.register_device_employee
     @badge nvarchar(32), @name nvarchar(160), @serial nvarchar(80)
-WITH EXECUTE AS 'dbo'
+WITH EXECUTE AS CALLER
 AS
 BEGIN
     SET NOCOUNT ON;
