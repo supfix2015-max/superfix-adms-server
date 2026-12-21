@@ -19,11 +19,12 @@ foreach (['id'=>3,'device_id'=>4,'employee_code'=>'1','template_index'=>'7','tem
         throw new RuntimeException("Stale fingerprint link accepted for $key.");
     }
 }
-foreach (['Services/FingerprintApproval','Http/Controllers/Admin/FingerprintApprovalController','Services/FingerprintReport','Http/Controllers/Admin/FingerprintReportController','Services/FingerprintScan','Services/FingerprintInventory','Http/Controllers/Admin/FingerprintInventoryController'] as $class) {
+require __DIR__.'/check-enrollment.php';
+foreach (['Services/EmployeeEnrollment','Services/EnrollmentProtocol','Http/Controllers/Admin/EmployeeEnrollmentController','Services/FingerprintApproval','Http/Controllers/Admin/FingerprintApprovalController','Services/FingerprintReport','Http/Controllers/Admin/FingerprintReportController','Services/FingerprintScan','Services/FingerprintInventory','Http/Controllers/Admin/FingerprintInventoryController'] as $class) {
     token_get_all(file_get_contents(__DIR__."/../app/$class.php"),TOKEN_PARSE);
 }
 $compiler=new BladeCompiler(new Filesystem(),sys_get_temp_dir());
-foreach (['biometrics/approvals','biometrics/report','biometrics/inventory','layout','biometrics/confirm-identity','biometrics/new-fingerprints','biometrics/review','employees/device-registration'] as $view) {
+foreach (['biometrics/enrollment','biometrics/approvals','biometrics/report','biometrics/inventory','layout','biometrics/confirm-identity','biometrics/new-fingerprints','biometrics/review','employees/device-registration'] as $view) {
     $blade=file_get_contents(__DIR__."/../resources/views/admin/$view.blade.php");
     token_get_all($compiler->compileString($blade),TOKEN_PARSE);
 }

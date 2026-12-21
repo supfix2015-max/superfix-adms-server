@@ -168,7 +168,7 @@ final class DeviceEmployeeRegistrationService
             ->whereIn('state',['pending','duplicate','rejected'])->exists();
     }
 
-    public function createReviewed(Device $device,string $code,string $name,int $actor): void
+    public function createReviewed(Device $device,string $code,string $name,int $actor,bool $newOnly=false): void
     {
         if (!$this->registered($device) || !self::writableName($name) || !$this->ready()) {
             throw ValidationException::withMessages(['registration'=>'Verify the device, badge and employee name.']);
@@ -182,7 +182,7 @@ final class DeviceEmployeeRegistrationService
         }
         // Directory writes use the existing insert-only procedure and dedicated writer.
         $result=$this->register($device,$code,$name);
-        if (!in_array($result->state,['registered','existing'],true) || !self::sameName($result->existing_name,$name)) {
+        if (($newOnly && $result->state!=='registered') || !in_array($result->state,['registered','existing'],true) || !self::sameName($result->existing_name,$name)) {
             throw ValidationException::withMessages(['registration'=>'Badge occupied. No existing employee was changed.']);
         }
         $values=['state'=>$result->state,'existing_name'=>$result->existing_name,

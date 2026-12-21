@@ -176,6 +176,22 @@ class ZKTecoService
                 return $backfillCommand."\r\n";
             }
 
+            if (EmployeeEnrollment::enabled($device)) {
+                try {
+                    $enrollment=app(EmployeeEnrollment::class);
+                    if ($enrollment->authorized($request,$device,$this->hasAuthenticatedDeviceToken($request,$device))) {
+                        $command=$enrollment->poll($device);
+                        if ($command!==null) {
+                            $this->finishRawLog($rawLog,'processed',$command==='OK'?0:1,['mode'=>'office_enrollment']);
+                            return $command."\r\n";
+                        }
+                    }
+                } catch (\Throwable) {
+                    Log::warning('Enrollment poll held',['device_id'=>$device->id]);
+                    return "OK\r\n";
+                }
+            }
+
             // Only the separate, explicitly approved fingerprint ledger may
             // dispatch here. General command dispatch remains unchanged/OFF.
             $fingerprintReview = app(FingerprintReviewService::class);
@@ -200,7 +216,7 @@ class ZKTecoService
                         $this->finishRawLog($rawLog,'processed',0,['mode'=>'fingerprint_inventory']);
                         return $pull."\r\n";
                     }
-                    $approved = $fingerprintReview->next($device,$fingerprintAuthorization);
+                    $approved = $fingerprintReview->next($device,$fingerprintAuthorization,EmployeeEnrollment::secure($request));
                     if ($approved !== null) {
                         $this->finishRawLog($rawLog, 'processed', 1, [
                             'mode'=>'approved_fingerprint_dispatch',
@@ -293,6 +309,19 @@ class ZKTecoService
             // correlated by the reserved ID, target and its verified source.
             $fingerprintReview = app(FingerprintReviewService::class);
             $allReplyRecords = $this->extractCommandReplyRecords($context);
+            $office=array_filter($allReplyRecords,static fn($r)=>preg_match('/^16[0-9]{8}$/D',
+                trim((string)($r['ID'] ?? $r['CmdID'] ?? $r['id'] ?? ''))));
+            if ($office) {
+                $enrollment=app(EmployeeEnrollment::class);
+                if ($enrollment->authorized($request,$device,$this->hasAuthenticatedDeviceToken($request,$device))) {
+                    foreach ($office as $record) $enrollment->acknowledge($device,$record);
+                }
+                $allReplyRecords=array_values(array_diff_key($allReplyRecords,$office));
+                if (!$allReplyRecords) {
+                    $this->finishRawLog($rawLog,'processed',0,['mode'=>'office_enrollment_reply']);
+                    return "OK\r\n";
+                }
+            }
             if ($fingerprintReview->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device)) !== null
                 && app(DeviceRosterPreviewService::class)->acknowledge($device,$allReplyRecords)) {
                 $this->finishRawLog($rawLog,'processed',1,['mode'=>'roster_preview_ack']);
@@ -324,7 +353,7 @@ class ZKTecoService
                 }
                 $fingerprintAcknowledged = 0;
                 foreach ($scopedRecords as $record) {
-                    if ($fingerprintReview->acknowledge($device,$record)) $fingerprintAcknowledged++;
+                    if ($fingerprintReview->acknowledge($device,$record,EmployeeEnrollment::secure($request))) $fingerprintAcknowledged++;
                 }
                 if (count($scopedRecords) === count($allReplyRecords)) {
                     $this->finishRawLog($rawLog,'processed',$fingerprintAcknowledged,[
@@ -445,7 +474,7 @@ class ZKTecoService
         $observed = 0;
         if ($request && $parsedUserPayload['records'] !== []) {
             $registration = app(DeviceEmployeeRegistrationService::class);
-            $trusted = app(FingerprintReviewService::class)->authorized($request,$device,$this->hasAuthenticatedDeviceToken($request,$device));
+            $trusted = FingerprintScan::trusted(app(FingerprintReviewService::class)->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device)));
             try {
                 $result = $registration->inspect($device,$parsedUserPayload,strtoupper(trim((string)($context['table'] ?? ''))),$trusted);
                 $parsedUserPayload = $result['parsed'];
@@ -1170,6 +1199,16 @@ class ZKTecoService
             $scan->observe($device,$parsed['records'],FingerprintScan::trusted($mode));
         }
 
+        if ($request && EmployeeEnrollment::enabled($device)) {
+            try {
+                $enrollment=app(EmployeeEnrollment::class);
+                if ($enrollment->authorized($request,$device,$this->hasAuthenticatedDeviceToken($request,$device))) {
+                    $enrollment->observe($device,$rows);
+                }
+            } catch (\Throwable) {
+                Log::warning('Enrollment upload requires review',['device_id'=>$device->id]);
+            }
+        }
         $this->dispatchBiometricTemplateStoredEvents($device, $rows, $employeeMap, $existingTemplateHashes);
 
         $device->forceFill([

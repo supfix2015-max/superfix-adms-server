@@ -1,0 +1,145 @@
+@extends('admin.layout')
+@section('title','Employee Enrollment')
+@section('page_title','Employee Enrollment')
+@section('page_subtitle','Register a new employee, capture one finger at the selected branch, then review delivery.')
+@section('content')
+@php
+    $labels=[
+        'setup'=>'Check directory setup', 'queue_user'=>'Waiting for the terminal to request the employee',
+        'user_sent'=>'Employee sent · waiting for acknowledgment', 'queue_finger'=>'Employee accepted · waiting for next poll',
+        'finger_sent'=>'Place the selected finger on the scanner when prompted',
+        'await_upload'=>'Command accepted · waiting for the fingerprint upload',
+        'await_ack'=>'Fingerprint received · waiting for device acknowledgment',
+        'received'=>'Fingerprint received and acknowledged', 'held'=>'Held for review · check identity, device and existing fingers',
+        'failed'=>'Terminal rejected the command', 'expired'=>'Timed out · check the device and inbox before taking further action',
+    ];
+@endphp
+<div class="d-flex flex-wrap gap-3 mb-3 align-items-center">
+    <strong>{{ $online->count() }} / {{ $devices->count() }} verified terminals</strong>
+    <a href="{{ request()->fullUrl() }}">Refresh</a>
+    <a href="{{ route('admin.dashboard') }}#fingerprint-inbox">New fingerprints</a>
+    <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>
+</div>
+@if(!$ready)
+<div class="alert alert-warning">Setup required. The database administrator must install database/sql/employee_enrollments.sql.</div>
+@endif
+@if(!config('zkteco.enrollment_dispatch') || !config('zkteco.enrollment_serials'))
+<div class="alert alert-warning">Office enrollment is disabled. Configure the enrollment permission and terminal allowlist. General device commands can stay off.</div>
+@elseif($online->isEmpty())
+<div class="alert alert-info">Waiting for an allowed device to poll over HTTPS with a valid device token or verified branch address. Serial previews cannot start enrollment.</div>
+@endif
+<div class="row g-3">
+<section class="col-lg-5">
+<div class="card p-3">
+    <h5>1. Employee &amp; terminal</h5>
+    <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+        @csrf
+        <label class="form-label mt-2" for="badge">Employee ID / device PIN</label>
+        <input class="form-control" id="badge" name="badge" required inputmode="numeric" pattern="[1-9][0-9]{0,23}" value="{{ old('badge') }}">
+        <label class="form-label mt-3" for="employee-name">Full name as shown in HR</label>
+        <input class="form-control" id="employee-name" name="name" required maxlength="40" value="{{ old('name') }}">
+        <small>Up to 40 Latin characters, digits, spaces, dots, hyphens or underscores.</small>
+        <label class="form-label d-block mt-3" for="terminal">Branch / device</label>
+        <select class="form-select" name="device" id="terminal" required>
+            <option value="">Choose a verified terminal</option>
+            @foreach($devices as $d)
+            <option value="{{ $d->id }}" @disabled(!$online->has($d->id)) @selected(old('device')==$d->id)>
+                {{ $d->name }} · {{ $d->serial_number }} {{ $online->has($d->id)?'':'· unavailable' }}
+            </option>
+            @endforeach
+        </select>
+        <label class="form-label mt-3" for="finger">Finger index on device</label>
+        <select class="form-select" name="finger" id="finger" required>
+            <option value="">Choose a finger slot</option>
+            @foreach(range(0,9) as $finger)
+            <option value="{{ $finger }}" @selected((string)old('finger')===(string)$finger)>FID {{ $finger }}</option>
+            @endforeach
+        </select>
+        <label class="d-block my-3"><input type="checkbox" required name="confirm" value="1"> I verified this new ID, name and terminal. Create the employee in Att2000_V4 and ADMS. The employee is ready at the scanner.</label>
+        <button class="btn btn-primary" name="action" value="start" @disabled(!$ready || $online->isEmpty())>Start Enrollment</button>
+        <p class="small mt-2 mb-0">Existing IDs are blocked. The scanner is instructed to leave existing fingerprints intact.</p>
+    </form>
+</div>
+</section>
+<section class="col-lg-7" id="enrollment-progress" aria-live="polite">
+<div class="card p-3">
+    <h5>2. Live enrollment status</h5>
+    @if($job)
+    <div class="my-2"><strong>{{ $job->badge }} · {{ $job->employee_name }}</strong><br>
+        {{ $devices->get($job->device_id)?->name }} · {{ $job->serial }} · FID {{ $job->finger }}
+    </div>
+    <div class="alert {{ $state==='received'?'alert-success':($active?'alert-info':'alert-warning') }}">
+        {{ $labels[$state] ?? $state }}
+        @if($state==='failed') · Return {{ $job->ack_code }} @endif
+        @if($active)<div data-poll class="small">Checks every 5 seconds. Requests expire after 15 minutes. Do not start another capture.</div>@endif
+    </div>
+    @if($state==='setup')
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+            @csrf
+            <input type="hidden" name="job" value="{{ $job->id }}">
+            <label class="d-block mb-2"><input type="checkbox" name="confirm" value="1" required> I checked both directories. Any existing attendance entry belongs to this employee and matches the ID and name above.</label>
+            <button class="btn btn-outline-primary" name="action" value="resume">Resume registration</button>
+        </form>
+    @endif
+    <hr>
+    <h5>3. Branch distribution</h5>
+    @if($targets)
+        <p>Send the employee record and finger {{ $job->finger }} to {{ count($targets) }} eligible branches. Only recently verified terminals without a known copy or prior decision are listed.</p>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            @foreach($targets as $id=>$serial)
+            <span class="badge text-bg-light border">{{ $devices->get($id)->name }} · {{ $serial }}</span>
+            @endforeach
+        </div>
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+            @csrf
+            <input type="hidden" name="job" value="{{ $job->id }}">
+            <input type="hidden" name="stamp" value="{{ $stamp }}">
+            <label class="d-block mb-3"><input type="checkbox" required name="confirm" value="1"> I reviewed the employee, finger and listed destinations.</label>
+            <button class="btn btn-success" name="action" value="approve">Approve &amp; Sync All Branches</button>
+        </form>
+    @elseif($state==='received')
+        <p>No additional eligible destinations. Check delivery status, terminal verification and identity conflicts. Refresh when more devices connect.</p>
+    @else
+        <p>Approval becomes available after a successful device reply and a matching fingerprint upload.</p>
+    @endif
+    @else
+        <p>Choose a branch and start enrollment to follow the employee record, scanner prompt and fingerprint upload here.</p>
+    @endif
+</div>
+<div class="card p-3 mt-3">
+<h5>Recent requests</h5>
+@forelse($recent as $item)
+    <a class="py-2 border-bottom" href="{{ route('admin.biometrics.enrollment',['job'=>$item->id]) }}">
+        #{{ $item->id }} · {{ $item->badge }} · {{ $item->employee_name }} · FID {{ $item->finger }} · {{ $devices->get($item->device_id)?->name }}
+    </a>
+@empty
+    <small>No requests yet.</small>
+@endforelse
+</div>
+</section>
+</div>
+@endsection
+@section('extra_js')
+@if($active)
+<script>
+(() => {
+    const url = "?job={{ (int)$job->id }}";
+    async function update() {
+        const panel = document.getElementById('enrollment-progress');
+        try {
+            const response = await fetch(url, {cache:'no-store',headers:{'X-Requested-With':'XMLHttpRequest'}});
+            if (!response.ok || response.redirected) throw Error();
+            const doc = new DOMParser().parseFromString(await response.text(),'text/html');
+            const next = doc.getElementById('enrollment-progress');
+            if (!next) throw Error();
+            panel.replaceWith(next);
+            if (next.querySelector('[data-poll]')) setTimeout(update,5000);
+        } catch {
+            panel.prepend('Live update paused. Refresh to reconnect.');
+        }
+    }
+    setTimeout(update,5000);
+})();
+</script>
+@endif
+@endsection

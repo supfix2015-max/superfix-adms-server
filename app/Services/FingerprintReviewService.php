@@ -122,10 +122,10 @@ final class FingerprintReviewService
         return false;
     }
 
-    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null, ?string $fleetName=null): int
+    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null, ?string $fleetName=null, bool $enrollment=false): int
     {
         if (! $this->ready()) $this->invalid('Fingerprint review storage must be provisioned first.');
-        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge, $fleetName) {
+        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge, $fleetName,$enrollment) {
             $row = EmployeeBiometric::query()->whereKey($sourceId)->lockForUpdate()->firstOrFail();
             if ($row->biometric_type !== EmployeeBiometric::TYPE_FINGERPRINT
                 || ! hash_equals($this->version($row), $hash)) $this->invalid('Template changed. Refresh and review the new version.');
@@ -191,7 +191,7 @@ final class FingerprintReviewService
                 $this->rows()->insert($base + [
                     'target_device_id'=>$id,'target_serial'=>$target->serial_number,'user_name'=>$name,
                     'state'=>$state ?? ($createUser ? 'pending_user' : 'pending_fp'),
-                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : ($fleetName!==null ? 'fleet_review' : null),
+                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : ($enrollment ? 'enrollment' : ($fleetName!==null ? 'fleet_review' : null)),
                 ]);
                 $added++;
             }
@@ -204,10 +204,10 @@ final class FingerprintReviewService
         return $this->authorizationMode($request, $device, $tokenVerified) !== null;
     }
 
-    public function authorizationMode(Request $request, Device $device, bool $tokenVerified, ?string &$denialReason = null): ?string
+    public function authorizationMode(Request $request, Device $device, bool $tokenVerified, ?string &$denialReason = null, bool $enrollment=false): ?string
     {
         $denialReason = null;
-        if (! config('zkteco.fingerprint_review_dispatch', false)) {
+        if ($enrollment ? !EmployeeEnrollment::enabled($device) : !config('zkteco.fingerprint_review_dispatch', false)) {
             $denialReason = 'dispatch_disabled';
             return null;
         }
@@ -223,6 +223,7 @@ final class FingerprintReviewService
             if ($ip !== null && hash_equals($expected,$ip)) return 'verified_ip';
         }
 
+        if ($enrollment) return null;
         // An explicit IP binding must not silently degrade to serial-only.
         if (array_key_exists((string)$device->serial_number,$mapping)) {
             $denialReason = 'trusted_source_mismatch';
@@ -342,11 +343,11 @@ final class FingerprintReviewService
                 ->orWhereRaw(self::HASH_SQL.' <> ?',[$hash]))->exists();
     }
 
-    public function next(Device $device, ?string $mode=null): ?array
+    public function next(Device $device, ?string $mode=null, bool $secure=false): ?array
     {
         // A serial-only poll can request an isolated preview, never take delivery.
         if (!FingerprintScan::trusted($mode) || !$this->ready() || !$this->registered($device)) return null;
-        return $this->db()->transaction(function () use ($device) {
+        return $this->db()->transaction(function () use ($device,$secure) {
             // Serialize polls for one target; do not duplicate an in-flight command.
             $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
             if (! $locked || $locked->serial_number !== $device->serial_number) return null;
@@ -356,6 +357,8 @@ final class FingerprintReviewService
             if ((clone $queue)->whereIn('state',['sent_user','sent_fp'])->exists()) return null;
             $job = (clone $queue)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
             if (! $job) return null;
+            $enrollment=$job->last_result==='enrollment';
+            if ($enrollment && (!$secure || !EmployeeEnrollment::enabled($device))) return null;
             $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
             $original=(string)$row?->employee_code;
             if ($row && (string)$row->employee_code!==(string)$job->employee_code) {
@@ -432,25 +435,27 @@ final class FingerprintReviewService
                 }
                 $payload = "C:$wire:DATA UPDATE FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}\tSize=$size\tValid=1\tTMP={$row->template_data}";
             }
-            $this->setState($job->id,$isUser?'sent_user':'sent_fp',null,true);
+            $this->setState($job->id,$isUser?'sent_user':'sent_fp',$enrollment?'enrollment':null,true);
             return ['id'=>$wire,'kind'=>$isUser?'USERINFO':'FINGERTMP','payload'=>$payload];
         }, 3);
     }
 
-    public function acknowledge(Device $device, array $record): bool
+    public function acknowledge(Device $device, array $record, bool $secure=false): bool
     {
         $wire = self::wireId($record);
         if ($wire === null || ! $this->ready() || ! $this->registered($device)) return false;
         $offset = $wire - self::WIRE_BASE;
         $id = intdiv($offset,2);
         $isUser = $offset % 2 === 0;
-        return $this->db()->transaction(function () use ($device,$id,$isUser,$record) {
+        return $this->db()->transaction(function () use ($device,$id,$isUser,$record,$secure) {
             $job = $this->rows()->where('id',$id)->where('target_device_id',$device->id)
                 ->where('target_serial',$device->serial_number)->lockForUpdate()->first();
             if (! $job) return false;
+            $enrollment=$job->last_result==='enrollment';
+            if ($enrollment && (!$secure || !EmployeeEnrollment::enabled($device))) return false;
             if ($job->state !== ($isUser?'sent_user':'sent_fp')) return true; // duplicate or late ACK; no mutation
             $returnCode = trim((string) ($record['Return'] ?? ''));
-            if ($returnCode === '0') $this->setState($id,$isUser?'pending_fp':'done','device_ack_0');
+            if ($returnCode === '0') $this->setState($id,$isUser?'pending_fp':'done',$enrollment && $isUser?'enrollment':'device_ack_0');
             else $this->setState($id,'failed','device_rejected_or_unrecognized_ack');
             return true;
         });
