@@ -14,6 +14,7 @@
 @endif
 <div class="card p-3 mb-3">
     <div class="d-flex flex-wrap gap-3 align-items-center">
+        <a href="{{ route('admin.biometrics.report') }}">Saved comparison</a>
         <strong>{{ count($devices) }} terminals</strong>
         <span>{{ collect($scans)->filter(fn($s)=>!empty($s['confirmed']))->count() }} counts confirmed</span>
         <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>
