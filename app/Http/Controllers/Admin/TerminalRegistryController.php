@@ -56,6 +56,7 @@ final class TerminalRegistryController extends Controller
             $state=$row?->state ?? ($inherited?'inherited':'pending');
             $branch=$row?->branch ?: ($d?->name ?? '');
             $model=$row?->model ?: ($d?->device_type ?? '');
+            $push=\App\Services\PushDiagnostics::display((array)$d?->raw_config);
             $info=FingerprintTerminalInfo::parse((array)$d?->raw_config);
             $rights=Registry::defaults($serial,$row,$inherited);
             $alert=$row?->overlap_at && time()-(int)$row->overlap_at<86400;
@@ -64,7 +65,7 @@ final class TerminalRegistryController extends Controller
             if ($state==='pending') $stats['pending']++;
             if ($alert) $stats['alerts']++;
             if (!$online) $stats['offline']++;
-            $item=compact('serial','row','d','state','original','branch','model','info','rights','alert','online');
+            $item=compact('serial','row','d','state','original','branch','model','info','push','rights','alert','online');
             if ($serial===$request->input('serial')) $selected=$item;
             if ($q!=='' && mb_stripos("$serial $branch $model",$q)===false) continue;
             if ($filter!=='all' && $state!==$filter && !($filter==='alerts' && $alert) && !($filter==='offline' && !$online)) continue;

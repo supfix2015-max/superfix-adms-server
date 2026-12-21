@@ -716,6 +716,11 @@ class ZKTecoService
             $device
         );
 
+        $observed=PushDiagnostics::sample($context['endpoint'],$context['query'],
+            $this->hasAuthenticatedDeviceToken($request,$device),
+            $request->query->has((string)config('zkteco.token_query_key','token'))
+                || $request->headers->has('X-Device-Token') || $request->headers->has('Authorization'),
+            EmployeeEnrollment::secure($request),time());
         $device->forceFill([
             'serial_number' => $device->serial_number ?: $context['serial_number'],
             'sn' => $device->sn ?: $context['serial_number'],
@@ -724,7 +729,7 @@ class ZKTecoService
             'status' => Device::STATUS_ACTIVE,
             'last_seen' => now(),
             'last_heartbeat' => now(),
-            'raw_config' => array_merge($device->raw_config ?? [], $this->filterMetadata($context['metadata'])),
+            'raw_config' => array_merge($device->raw_config ?? [], $this->filterMetadata($context['metadata']),$observed),
         ])->save();
     }
 
@@ -1908,7 +1913,7 @@ class ZKTecoService
     {
         return collect($metadata)
             ->reject(static function ($value, $key): bool {
-                return in_array(strtolower((string) $key), ['token', 'api_token', 'tmp', 'template', 'content', 'photo'], true);
+                return PushDiagnostics::reserved((string)$key) || in_array(strtolower((string) $key), ['token', 'api_token', 'tmp', 'template', 'content', 'photo'], true);
             })
             ->map(static fn ($value) => is_string($value) ? trim($value) : $value)
             ->filter(static fn ($value) => $value !== null && $value !== '')
@@ -2011,7 +2016,7 @@ class ZKTecoService
         return RawLog::query()->create([
             'device_id' => $device?->id,
             'endpoint' => $context['endpoint'],
-            'payload' => preg_match('/\b(?:TMP|Template|FP PIN)\s*=/i',$context['raw_body']) ? '[biometric upload]' : $context['raw_body'],
+            'payload' => preg_match('/\b(?:TMP|Template|FP PIN|pushcommkey)\s*=/i',$context['raw_body']) ? '[biometric upload]' : $context['raw_body'],
             'parsed_data' => $this->filterMetadata($context['metadata']),
             'processing_status' => 'processing',
             'record_count' => 0,

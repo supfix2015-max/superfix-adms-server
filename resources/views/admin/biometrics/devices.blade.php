@@ -107,13 +107,13 @@
     <button class="btn btn-outline-primary">Filter</button>
     <a class="btn btn-light" href="{{ request()->fullUrl() }}">Refresh</a>
 </form>
-<p class="small">Inherited devices keep existing access. IP changes within two minutes are flagged for review. A shared proxy can hide the actual branch address. Counts reflect the latest terminal report.</p>
+<p class="small">Inherited devices keep existing access. IP changes within two minutes are flagged for review. A shared proxy can hide the actual branch address. Counts reflect the latest terminal report. PUSH setup is sampled on options=all. Key presence alone does not verify the terminal.</p>
 @if(!config('zkteco.auto_register_devices'))
 <p class="small text-warning">Automatic discovery is off. Add new serials manually.</p>
 @endif
 <div class="table-responsive">
 <table class="table align-middle table-sm">
-<thead><tr><th>Branch / serial</th><th>Approval</th><th>Connection</th><th>Last observed IP</th><th>Users</th><th>Prints</th><th>Enrollment</th><th></th></tr></thead>
+<thead><tr><th>Branch / serial</th><th>Approval</th><th>Connection</th><th>Last observed IP</th><th>Users</th><th>Prints</th><th>PUSH setup</th><th>Last command poll</th><th>Enrollment</th><th></th></tr></thead>
 <tbody>
 @forelse($rows as $item)
 @php
@@ -129,11 +129,13 @@
         @if($item['alert'])<br><strong>Rapid IP change</strong>@endif
     </td>
     <td>{{ $item['info']['users'] ?? '—' }}</td><td>{{ $item['info']['prints'] ?? '—' }}</td>
+    <td>{{ $item['push']['version'] }} · {{ $item['push']['key'] }}<br><small>{{ $item['push']['init_at'] }}</small></td>
+    <td>{{ $item['push']['token'] }}<br><small>{{ $item['push']['transport'] }} · {{ $item['push']['poll_at'] }}</small></td>
     <td>{{ $d && $item['original'] && app(\App\Services\EmployeeEnrollment::class)->online($d)?'Verified poll':'Unavailable' }}</td>
     <td><a class="btn btn-outline-primary btn-sm" href="{{ route('admin.biometrics.devices',['serial'=>$item['serial']]) }}">{{ $item['state']==='pending'?'Review':'Manage' }}</a></td>
 </tr>
 @empty
-<tr><td colspan="8">No devices match.</td></tr>
+<tr><td colspan="10">No devices match.</td></tr>
 @endforelse
 </tbody></table></div>
 </div>
