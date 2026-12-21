@@ -48,16 +48,25 @@ class AdmsPilotGate
             );
         }
 
-        if (! $explicitlyAllowed && ! $historicallyRegistered) {
-            return response('ADMS DEVICE DENIED', Response::HTTP_FORBIDDEN);
-        }
-
         // Empty IP list = no network restriction. Source IP changes with NAT.
         $ips = config('adms_pilot.ips', []);
         if ($ips !== [] && ! in_array($request->ip(), $ips, true)) {
             return response('ADMS NETWORK DENIED', Response::HTTP_FORBIDDEN);
         }
 
+        $legacy=$explicitlyAllowed || $historicallyRegistered;
+        if (!$request->is('iclock/*')) {
+            return $legacy ? $next($request) : response('ADMS DEVICE DENIED',403);
+        }
+        if ($serial==='' || ($request->query('SN')!==null && $request->query('sn')!==null
+            && $request->query('SN')!==$request->query('sn'))) return response('Invalid serial',403);
+        if (!$legacy && (!$request->query('SN') && !$request->query('sn')
+            || !\App\Services\TerminalPolicy::valid($serial)
+            || strcasecmp($request->getHost(),'at1.superfix.ae')!==0)) return response('ADMS DEVICE DENIED',403);
+        if (!\App\Services\TerminalRegistry::contact($request,$serial,$legacy)) {
+            return response('ADMS DEVICE DENIED',403);
+        }
+        $request->attributes->set('terminal_serial',$serial);
         return $next($request);
     }
 }

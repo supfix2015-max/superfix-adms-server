@@ -95,6 +95,7 @@
         array_splice($navGroups,1,0,[[
             'id'=>'fingerprint-management','label'=>'Fingerprint Management','icon'=>'bi-fingerprint',
             'children'=>[
+                ['label'=>'Device Management','icon'=>'bi-hdd-network','route'=>route('admin.biometrics.devices'),'matches'=>['admin.biometrics.devices']],
                 ['label'=>'Employee Enrollment','icon'=>'bi-person-plus','route'=>route('admin.biometrics.enrollment'),'matches'=>['admin.biometrics.enrollment']],
                 ['label'=>'Approval center','icon'=>'bi-clipboard-check','route'=>route('admin.biometrics.approvals'),'matches'=>['admin.biometrics.approvals']],
                 ['label'=>'Saved comparison','icon'=>'bi-table','route'=>route('admin.biometrics.report'),'matches'=>['admin.biometrics.report']],

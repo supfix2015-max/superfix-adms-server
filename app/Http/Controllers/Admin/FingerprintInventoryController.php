@@ -22,7 +22,7 @@ final class FingerprintInventoryController extends Controller
         $canPreview=static fn($d)=>config('zkteco.fingerprint_review_dispatch')
             && config('zkteco.fingerprint_review_serial_only')
             && $d->status===\App\Models\Device::STATUS_ACTIVE
-            && in_array($d->serial_number,config('zkteco.fingerprint_review_serial_only_serials',[]),true);
+            && \App\Services\TerminalRegistry::preview($d->serial_number);
         if ($action==='preview_one') {
             $id=$request->validate(['device'=>'required|integer|min:1'])['device'];
             $device=$review->targets()->firstWhere('id',$id);
@@ -34,7 +34,10 @@ final class FingerprintInventoryController extends Controller
         if (in_array($action,['collect','preview'],true)) {
             if (!config('zkteco.fingerprint_review_dispatch')) return $back('Fingerprint polling is disabled.');
             $count=0;
-            foreach ($review->targets() as $device) $count+=(int)$scan->start($device,$actor,$action==='preview');
+            foreach ($review->targets() as $device) {
+                if (!\App\Services\TerminalRegistry::allows($device->serial_number,'preview')) continue;
+                $count+=(int)$scan->start($device,$actor,$action==='preview');
+            }
             return $back("Queued $count read requests. Refresh to see device responses.");
         }
         if ($action==='confirm') {

@@ -35,7 +35,7 @@ class ZKTecoService
     {
         $context = $this->buildContext($request, '/iclock/cdata');
         $preview = app(DeviceRosterPreviewService::class);
-        if ($preview->hasActiveCapture($request,$context)) {
+        if (!$request->attributes->get('terminal_local_only') && $preview->hasActiveCapture($request,$context)) {
             $previewDevice = $this->resolveDevice($request,$context);
             $viewOnly = $preview->capture($request,$previewDevice,$context,$this->payloadParser);
             if ($viewOnly !== null) return $viewOnly;
@@ -145,6 +145,12 @@ class ZKTecoService
             $this->attachRawLogDevice($rawLog, $device);
             $this->touchDevice($device, $request, $context);
 
+            if ($request->attributes->get('terminal_local_only')) {
+                // Approving a new ADMS serial cannot unlock existing commands.
+                $this->finishRawLog($rawLog,'processed',0,['mode'=>'registry_receive_only']);
+                return "OK\r\n";
+            }
+
             // Dedicated time-only response is independent from the normal
             // command queue. It works for ALL explicitly eligible registered
             // devices when opted in, even while ordinary command dispatch
@@ -211,7 +217,8 @@ class ZKTecoService
                         ]);
                         return $preview['hold']?"OK\r\n":$preview['payload']."\r\n";
                     }
-                    $pull = app(FingerprintScan::class)->poll($device,$fingerprintAuthorization);
+                    $pull = TerminalPolicy::allows($request->attributes->get('terminal_policy'),'preview')
+                        ? app(FingerprintScan::class)->poll($device,$fingerprintAuthorization) : null;
                     if ($pull !== null) {
                         $this->finishRawLog($rawLog,'processed',0,['mode'=>'fingerprint_inventory']);
                         return $pull."\r\n";
@@ -308,6 +315,10 @@ class ZKTecoService
             // Acknowledgements for the separate fingerprint ledger are
             // correlated by the reserved ID, target and its verified source.
             $fingerprintReview = app(FingerprintReviewService::class);
+            if ($request->attributes->get('terminal_local_only')) {
+                $this->finishRawLog($rawLog,'processed',0,['mode'=>'registry_receive_only']);
+                return "OK\r\n";
+            }
             $allReplyRecords = $this->extractCommandReplyRecords($context);
             $office=array_filter($allReplyRecords,static fn($r)=>preg_match('/^16[0-9]{8}$/D',
                 trim((string)($r['ID'] ?? $r['CmdID'] ?? $r['id'] ?? ''))));
@@ -466,13 +477,18 @@ class ZKTecoService
 
         $attendancePayload = $this->payloadParser->parseAttendancePayload($context['raw_body']);
         if ($attendancePayload['records'] !== []) {
+            if (!TerminalPolicy::allows($request?->attributes->get('terminal_policy'),'attendance')) {
+                throw new AuthorizationException('Attendance reception paused.');
+            }
+            $context['registry_receive_only']=(bool)$request?->attributes->get('terminal_local_only');
             return $this->storeAttendanceLogs($device, $context, $attendancePayload);
         }
 
-        $acceptUserPayload = $this->shouldSyncUsersFromContext($context);
+        $local=$request?->attributes->get('terminal_local_only');
+        $acceptUserPayload = !$local && $this->shouldSyncUsersFromContext($context);
         $parsedUserPayload = $this->payloadParser->parseUserPayload($context['raw_body']);
         $observed = 0;
-        if ($request && $parsedUserPayload['records'] !== []) {
+        if (!$local && $request && $parsedUserPayload['records'] !== []) {
             $registration = app(DeviceEmployeeRegistrationService::class);
             $trusted = FingerprintScan::trusted(app(FingerprintReviewService::class)->authorizationMode($request,$device,$this->hasAuthenticatedDeviceToken($request,$device)));
             try {
@@ -597,6 +613,9 @@ class ZKTecoService
 
         $serialNumber = $this->validateSerialNumber($context['serial_number'] ?? null);
 
+        if ($request->attributes->get('terminal_serial',$serialNumber)!==$serialNumber) {
+            throw new AuthorizationException('Inconsistent device identity');
+        }
         $allowed = config('zkteco.allowed_serial_numbers', []);
         if ($allowed !== [] && ! in_array($serialNumber, $allowed, true)) {
             throw new AuthorizationException('Device serial is not allowed');
@@ -727,7 +746,7 @@ class ZKTecoService
         $requestIpAddress = $this->normalizeIpAddress($request->ip());
 
         if (
-            $existingIpAddress === null
+            $existingIpAddress === null || $existingIpAddress === '0.0.0.0'
             || ($requestIpAddress !== null
                 && $this->isLoopbackAddress($existingIpAddress)
                 && ! $this->isLoopbackAddress($requestIpAddress))
@@ -830,6 +849,7 @@ class ZKTecoService
             throw new \InvalidArgumentException('Malformed attendance payload');
         }
 
+        $receiveOnly=$context['registry_receive_only'] ?? false;
         $warnings = $parsed['errors'];
         $preparedRecords = collect();
         $ignoredLegacyCodes = [];
@@ -880,7 +900,7 @@ class ZKTecoService
         }
 
         if ($preparedRecords->isEmpty()) {
-            if ($ignoredLegacyCodes !== []) {
+            if (!$receiveOnly && $ignoredLegacyCodes !== []) {
                 $this->userSyncService->purgeLegacyOperationLogArtifacts(array_values(array_unique($ignoredLegacyCodes)));
             }
 
@@ -917,7 +937,7 @@ class ZKTecoService
         // successful staging. This avoids an endless 500/retry loop that was
         // observed for a terminal outside the Hili writer allowlist.
         $legacyWriter = app(LegacyAttendanceWriter::class);
-        $eligibleOriginalWriter = ! $stagingBackfill
+        $eligibleOriginalWriter = !$receiveOnly && ! $stagingBackfill
             && $legacyWriter->canWriteFor($device);
 
         if ($eligibleOriginalWriter) {
@@ -945,7 +965,7 @@ class ZKTecoService
 
         $newHashes = [];
 
-        DB::transaction(function () use ($device, $preparedRecords, &$newHashes): void {
+        DB::transaction(function () use ($device, $preparedRecords, &$newHashes,$receiveOnly): void {
             $existingEmployees = Employee::query()
                 ->whereIn('employee_id', $preparedRecords->pluck('employee_code')->unique()->all())
                 ->get()
@@ -984,7 +1004,7 @@ class ZKTecoService
                 ->unique('employee_id')
                 ->values();
 
-            if ($employeeRows->isNotEmpty()) {
+            if (!$receiveOnly && $employeeRows->isNotEmpty()) {
                 // Keep each MERGE below SQL Server's 2,100-parameter ceiling.
                 foreach ($employeeRows->chunk(50) as $batch) {
                     Employee::query()->upsert(
@@ -1048,18 +1068,18 @@ class ZKTecoService
             }
         });
 
-        if ($ignoredLegacyCodes !== []) {
+        if (!$receiveOnly && $ignoredLegacyCodes !== []) {
             $this->userSyncService->purgeLegacyOperationLogArtifacts(array_values(array_unique($ignoredLegacyCodes)));
         }
 
         $device->forceFill(['last_sync' => now()])->save();
-        $this->markDatasetPullCommandDone($device, 'PULL_ATTENDANCE', sprintf('ATTLOG received via /iclock/cdata (%d records)', count($newHashes)));
+        if (!$receiveOnly) $this->markDatasetPullCommandDone($device, 'PULL_ATTENDANCE', sprintf('ATTLOG received via /iclock/cdata (%d records)', count($newHashes)));
 
         $insertedLogs = $newHashes === []
             ? collect()
             : AttendanceLog::query()->whereIn('payload_hash', $newHashes)->get();
 
-        $this->dispatchAttendanceWebhook($device, $insertedLogs);
+        if (!$receiveOnly) $this->dispatchAttendanceWebhook($device, $insertedLogs);
 
         return [
             'type' => 'attendance',
@@ -1118,6 +1138,13 @@ class ZKTecoService
             throw new \InvalidArgumentException('Malformed biometric payload');
         }
 
+        if (!TerminalPolicy::allows($request?->attributes->get('terminal_policy'),'fingerprints')
+            && collect($parsed['records'])->contains('biometric_type','fingerprint')) {
+            throw new AuthorizationException('Fingerprint reception paused.');
+        }
+        if ($request?->attributes->get('terminal_local_only') && collect($parsed['records'])->contains(fn($r)=>$r['biometric_type']!=='fingerprint')) {
+            throw new AuthorizationException('Other biometric types not permitted.');
+        }
         $scan=app(FingerprintScan::class);
         $window=$scan->state($device);
         $staged=0;

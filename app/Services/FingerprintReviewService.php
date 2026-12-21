@@ -171,6 +171,7 @@ final class FingerprintReviewService
                 $id = (int) $id;
                 $target = $targets->has($id) ? Device::query()->whereKey($id)->lockForUpdate()->first() : null;
                 if (! $target || $id === (int) $source->id) $this->invalid('Select only registered target devices other than the source.');
+                if (!TerminalRegistry::allows($target->serial_number,'sync_out')) continue;
                 if ($prior->contains(fn ($r) => (int) $r->target_device_id === $id)) continue;
                 if (app(DeviceEmployeeRegistrationService::class)->blocked((string)$row->employee_code,$id)) {
                     $this->invalid('Target device has an unresolved employee registration conflict.');
@@ -260,7 +261,6 @@ final class FingerprintReviewService
         $query = $request->query();
         $serial = $query['SN'] ?? $query['sn'] ?? null;
         $expected = (string)$device->serial_number;
-        $listed = (array)config('zkteco.fingerprint_review_serial_only_serials',[]);
         $tokenKey = (string)config('zkteco.token_query_key','token');
         if (array_key_exists($tokenKey,$query) || $request->headers->has('X-Device-Token')
             || $request->headers->has('Authorization')) {
@@ -275,7 +275,7 @@ final class FingerprintReviewService
             $denialReason = 'conflicting_query_serials';
             return false;
         }
-        if (!in_array($expected,$listed,true)) {
+        if (!TerminalRegistry::preview($expected)) {
             $denialReason = 'serial_not_allowlisted';
             return false;
         }
@@ -347,6 +347,7 @@ final class FingerprintReviewService
     {
         // A serial-only poll can request an isolated preview, never take delivery.
         if (!FingerprintScan::trusted($mode) || !$this->ready() || !$this->registered($device)) return null;
+        if (!TerminalRegistry::allows($device->serial_number,'sync_out')) return null;
         return $this->db()->transaction(function () use ($device,$secure) {
             // Serialize polls for one target; do not duplicate an in-flight command.
             $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();

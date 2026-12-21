@@ -27,7 +27,8 @@ final class EmployeeEnrollment
     public static function enabled(Device $device): bool
     {
         return config('zkteco.enrollment_dispatch',false)
-            && in_array($device->serial_number,config('zkteco.enrollment_serials',[]),true);
+            && in_array($device->serial_number,config('zkteco.enrollment_serials',[]),true)
+            && TerminalRegistry::allows($device->serial_number,'enrollment');
     }
 
     public static function secure(Request $request): bool
@@ -224,6 +225,7 @@ final class EmployeeEnrollment
                 || isset($saved['slots'][$key][$device->id]) || in_array($device->id,$prior) || in_array($device->id,$existing)) continue;
             $scan=app(FingerprintScan::class)->state($device);
             if (isset($scan['reported'][$key]) || isset($scan['seen'][$key]) || $this->busy($device)) continue;
+            if (!TerminalRegistry::allows($device->serial_number,'sync_out')) continue;
             $targets[$device->id]=$device->serial_number;
         }
         ksort($targets);
