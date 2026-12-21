@@ -36,6 +36,7 @@ final class FingerprintInventory
                 ->whereIn('employee_code',$chunk)->get(['employee_code','incoming_name','device_id','state']) as $r) {
                 $out[$r->employee_code]['names'][] = $r->incoming_name;
                 $out[$r->employee_code]['devices'][$r->device_id][] = $r->incoming_name;
+                $out[$r->employee_code]['states'][$r->state]=true;
                 if (in_array($r->state,['duplicate','pending','rejected'],true)) $out[$r->employee_code]['blocked']=true;
             }
         }
@@ -117,6 +118,7 @@ final class FingerprintInventory
             else $history[$key][$r->target_device_id]=$r->state;
         }
         $identities=$this->identities(array_column($groups,'code'));
+        $saved=FingerprintReport::load();
         $rows=$plan=[];
         $totals=array_count_values(array_column($groups,'code'));
         foreach ($groups as $key=>$group) {
@@ -125,8 +127,9 @@ final class FingerprintInventory
             $source=$sources[$key] ?? null;
             $mixed=count($group['versions'])>1 || isset($group['versions']['invalid']);
             $reason=match (true) {
-                $identity['conflict']=>'Name conflict',
-                $identity['hold']=>'Verify employee',
+                FingerprintApproval::excluded($code)=>'Excluded',
+                FingerprintApproval::disputed($saved,$key)=>'Saved template conflict',
+                $identity['hold']=>FingerprintApproval::reason($code,$identity),
                 $mixed=>'Slot conflict / invalid',
                 !$source && !empty($group['preliminary'])=>'Verify source',
                 !$source=>'Await source upload',

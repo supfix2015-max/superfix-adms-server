@@ -56,6 +56,7 @@ final class DeviceEmployeeRegistrationService
 
     private function register(Device $device,string $code,string $name): object
     {
+        FingerprintApproval::requireRegistration($code,$name);
         $db = DB::connection('sqlsrv');
         if ($db->selectOne("SELECT OBJECT_ID(N'adms.fingerprint_identity_links',N'U') AS oid")?->oid !== null
             && $db->table(FingerprintIdentityService::TABLE)->where('source_code',$code)->exists()) {
@@ -112,7 +113,7 @@ final class DeviceEmployeeRegistrationService
             },3);
             $observed++;
             $state=$observation->state;
-            if ($state==='pending' && $trusted && self::writableName($name) && config('zkteco.employee_registration_auto',false)
+            if ($state==='pending' && !FingerprintApproval::excluded($code) && $trusted && self::writableName($name) && config('zkteco.employee_registration_auto',false)
                 && count($batchNames[$code] ?? [])===1
                 && !$this->rows()->where('employee_code',$code)->where('id','<>',$observation->id)
                     ->whereIn('state',['pending','duplicate'])->where('incoming_name','<>',$name)->exists()) {
@@ -121,7 +122,7 @@ final class DeviceEmployeeRegistrationService
                     $state=$result->state;
                     $this->rows()->where('id',$observation->id)->where('state','pending')->update([
                         'state'=>$state,'existing_name'=>$result->existing_name,'verified_source'=>true,'updated_at'=>now('UTC')]);
-                } catch (\Illuminate\Database\QueryException $e) {
+                } catch (\Illuminate\Database\QueryException|ValidationException $e) {
                     // The durable pending row remains visible for HR; no attendance path is interrupted.
                     $state='pending';
                 }
@@ -168,19 +169,30 @@ final class DeviceEmployeeRegistrationService
         $this->repairPlaceholder($code,$name);
     }
 
-    public function reject(int $id,int $actor): void
+    public function reject(int $id,int $actor,?string $stamp=null): void
     {
-        $updated=$this->rows()->where('id',$id)->where('state','pending')
+        $query=$this->rows()->where('id',$id)->where('state','pending');
+        if ($stamp!==null) {
+            $row=(clone $query)->first();
+            if (!$row || !hash_equals(FingerprintApproval::stamp($actor,'registration',[
+                (int)$row->id,(int)$row->device_id,(string)$row->employee_code,(string)$row->incoming_name
+            ]),$stamp)) throw ValidationException::withMessages(['registration'=>'Registration changed. Refresh before rejecting.']);
+            $query->where('employee_code',$row->employee_code)->where('device_id',$row->device_id)->where('incoming_name',$row->incoming_name);
+        }
+        $updated=$query
             ->update(['state'=>'rejected','reviewed_by'=>$actor,'updated_at'=>now('UTC')]);
         if (!$updated) throw ValidationException::withMessages(['registration'=>'Registration already reviewed.']);
     }
 
-    public function approve(int $id,int $actor): void
+    public function approve(int $id,int $actor,?string $stamp=null): void
     {
         if (!$this->ready()) throw ValidationException::withMessages(['registration'=>'Registration storage is not provisioned.']);
-        DB::connection('sqlsrv')->transaction(function() use($id,$actor){
+        DB::connection('sqlsrv')->transaction(function() use($id,$actor,$stamp){
             $row=$this->rows()->where('id',$id)->lockForUpdate()->first();
             if (!$row || $row->state!=='pending') throw ValidationException::withMessages(['registration'=>'Only a pending new registration may be approved.']);
+            if ($stamp!==null && !hash_equals(FingerprintApproval::stamp($actor,'registration',[
+                (int)$row->id,(int)$row->device_id,(string)$row->employee_code,(string)$row->incoming_name
+            ]),$stamp)) throw ValidationException::withMessages(['registration'=>'Registration changed. Refresh before approving.']);
             $device=Device::query()->find($row->device_id);
             if (!$device || !$this->registered($device) || !self::writableName($row->incoming_name))
                 throw ValidationException::withMessages(['registration'=>'Verify registered device and name (40 ASCII bytes maximum).']);

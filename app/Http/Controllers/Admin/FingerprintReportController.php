@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Services\FingerprintInventory;
 use App\Services\FingerprintReport;
+use App\Services\FingerprintApproval;
 use Illuminate\Http\Request;
 
 final class FingerprintReportController extends Controller
@@ -23,7 +24,7 @@ final class FingerprintReportController extends Controller
             $totals=array_count_values($codes);
             foreach ($totals as $badge=>$count) {
                 if (!empty($identities[$badge]['conflict'])) $nameConflicts++;
-                if ($identities[$badge]['hold'] ?? true) $unresolved++;
+                if (FingerprintApproval::excluded((string)$badge) || ($identities[$badge]['hold'] ?? true)) $unresolved++;
             }
             $q=trim((string)$request->input('q'));
             $from=(int)$request->input('from');
@@ -36,8 +37,8 @@ final class FingerprintReportController extends Controller
                 $gaps=count($report['branches'])-count($copies);
                 $flags=[];
                 if ($versions>1) $flags[]='Template conflict';
-                if ($identity['conflict']) $flags[]='Name conflict';
-                elseif ($identity['hold']) $flags[]='Verify employee';
+                $reason=FingerprintApproval::reason($code,$identity);
+                if ($reason!=='') $flags[]=$reason;
                 if ($from && !isset($copies[$from])) continue;
                 if ($to && isset($copies[$to])) continue;
                 if ($q!=='' && mb_stripos($code.' '.implode(' ',$identity['names']),$q)===false) continue;

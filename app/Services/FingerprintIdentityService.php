@@ -86,6 +86,13 @@ final class FingerprintIdentityService
     public function resolve(object $row, string $mode, string $code, string $name, ?int $actor): array
     {
         $source = (string)$row->employee_code;
+        if (FingerprintApproval::excluded($source) || FingerprintApproval::excluded($code)) {
+            $this->invalid('Excluded badge cannot be created or linked.');
+        }
+        if ($this->registrations->rows()->whereIn('employee_code',[$source,$code])
+            ->whereIn('state',['rejected','duplicate'])->exists()) {
+            $this->invalid('Resolve rejected or duplicate registrations before linking.');
+        }
         $device = Device::query()->findOrFail($row->device_id);
         if (!$this->ready() || $this->directory($source)!==null || $this->linkFor($row,$row->version_hash)) {
             $this->invalid('Identity already resolved or setup incomplete. Refresh the dashboard.');

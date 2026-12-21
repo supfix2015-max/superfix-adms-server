@@ -40,11 +40,15 @@
                     <td><span class="badge {{ $row->state==='duplicate'?'bg-danger':($row->state==='pending'?'bg-warning text-dark':($row->state==='registered'?'bg-success':'bg-secondary')) }}">{{ $row->state==='duplicate'?'Duplicate ID':ucfirst($row->state) }}</span><div class="small text-secondary">{{ $row->created_at }} UTC</div></td>
                     <td>
                         @if ($row->state==='pending')
+                            @if(\App\Services\FingerprintApproval::excluded((string)$row->employee_code) || isset($nameWarnings[$row->employee_code]))
+                                <span class="text-danger">Registration held</span>
+                            @else
                             <form method="POST" action="{{ route('admin.employees.device-registration.approve',$row->id) }}">
                                 @csrf
                                 <label class="d-block small"><input type="checkbox" name="confirm" value="1" required> I verified the employee identity and badge.</label>
                                 <button class="btn btn-sm btn-success mt-1">Approve registration</button>
                             </form>
+                            @endif
                             <form method="POST" action="{{ route('admin.employees.device-registration.reject',$row->id) }}">
                                 @csrf
                                 <label class="d-block small"><input type="checkbox" name="confirm" value="1" required> Reject this registration and block sync for this badge on this device.</label>

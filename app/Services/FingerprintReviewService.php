@@ -88,6 +88,7 @@ final class FingerprintReviewService
 
     private function sourceFingerprintMatches(EmployeeBiometric $row, bool $verifiedLink = false): bool
     {
+        if (FingerprintApproval::excluded((string)$row->employee_code)) return false;
         if (!$verifiedLink && app(DeviceEmployeeRegistrationService::class)->blocked((string)$row->employee_code,(int)$row->device_id)) return false;
         if (! $row->employee_id) return true; // HR directory must still match exactly.
         $employee = Employee::query()->find($row->employee_id);
@@ -142,6 +143,7 @@ final class FingerprintReviewService
                 return 1;
             }
             if ($prior->contains(fn ($r) => $r->state === 'rejected')) $this->invalid('This version was rejected.');
+            $original=(string)$row->employee_code;
             $identities=app(FingerprintIdentityService::class);
             $link=$identities->linkFor($row,$hash);
             if (! $this->validTemplate($row) || ! $this->sourceFingerprintMatches($row,$link!==null)) {
@@ -157,10 +159,8 @@ final class FingerprintReviewService
                 $this->invalid('Employee assignment changed. Refresh the dashboard.');
             }
             $name = $this->employeeName((string) $row->employee_code);
-            if (app(DeviceEmployeeRegistrationService::class)->ready()) {
-                $badge=(string)$row->employee_code;
-                $identity=app(FingerprintInventory::class)->identities([$badge])[$badge] ?? null;
-                if (!$identity || $identity['conflict']) $this->invalid('Conflicting employee names. Resolve the badge before delivery.');
+            if ($this->heldForReview($row,$original,$hash)) {
+                $this->invalid('Identity, exclusion, rejection or template conflict requires review.');
             }
             if ($fleetName!==null && ($name!==$fleetName || $createUser || $link)) $this->invalid('Employee changed during fleet review.');
             $source = Device::query()->find($row->device_id);
@@ -322,9 +322,30 @@ final class FingerprintReviewService
         ]);
     }
 
+    private function heldForReview(EmployeeBiometric $row,string $original,string $hash): bool
+    {
+        $code=(string)$row->employee_code;
+        $slot=(string)$row->template_index;
+        $report=FingerprintReport::load();
+        $ids=app(FingerprintInventory::class)->identities([$code,$original]);
+        if (FingerprintApproval::reason($code,$ids[$code] ?? [])!=='' || FingerprintApproval::excluded($original)
+            || !empty($ids[$original]['blocked']) || !empty($ids[$original]['conflict'])) return true;
+        foreach (array_unique([$original,$code]) as $badge) {
+            if (FingerprintApproval::disputed($report,$badge.':'.$slot)) return true;
+        }
+        if ($this->rows()->whereIn('employee_code',[$code,$original])->where('finger_slot',(int)$slot)
+            ->where('version_hash',$hash)->where('state','rejected')->exists()) return true;
+        return EmployeeBiometric::query()->whereIn('employee_code',[$code,$original])
+            ->where('template_index',$slot)->where('biometric_type','fingerprint')
+            ->whereIn('device_id',$this->targets()->pluck('id')->all())
+            ->where(fn($q)=>$q->where('is_valid',0)->orWhereNull('template_data')
+                ->orWhereRaw(self::HASH_SQL.' <> ?',[$hash]))->exists();
+    }
+
     public function next(Device $device, ?string $mode=null): ?array
     {
-        if (! $this->ready() || ! $this->registered($device)) return null;
+        // A serial-only poll can request an isolated preview, never take delivery.
+        if (!FingerprintScan::trusted($mode) || !$this->ready() || !$this->registered($device)) return null;
         return $this->db()->transaction(function () use ($device) {
             // Serialize polls for one target; do not duplicate an in-flight command.
             $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
@@ -335,8 +356,8 @@ final class FingerprintReviewService
             if ((clone $queue)->whereIn('state',['sent_user','sent_fp'])->exists()) return null;
             $job = (clone $queue)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
             if (! $job) return null;
-            if ($job->last_result==='fleet_review' && !FingerprintScan::trusted($mode)) return null;
             $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
+            $original=(string)$row?->employee_code;
             if ($row && (string)$row->employee_code!==(string)$job->employee_code) {
                 $identities=app(FingerprintIdentityService::class);
                 $link=$identities->linkFor($row,trim($job->version_hash));
@@ -367,19 +388,9 @@ final class FingerprintReviewService
                 $this->setState($job->id,'conflict','employee_registration_conflict');
                 return null;
             }
-            if ($job->last_result==='fleet_review') {
-                $code=(string)$job->employee_code;
-                $inventory=app(FingerprintInventory::class);
-                $identity=$inventory->identities([$code])[$code] ?? null;
-                $changed=EmployeeBiometric::query()->where('employee_code',$code)
-                    ->where('template_index',(string)$job->finger_slot)->where('biometric_type','fingerprint')
-                    ->whereIn('device_id',$this->targets()->pluck('id')->all())
-                    ->where(fn($q)=>$q->where('is_valid',0)->orWhereNull('template_data')
-                        ->orWhereRaw(self::HASH_SQL.' <> ?', [trim($job->version_hash)]))->exists();
-                if (!$identity || $identity['hold'] || $changed) {
-                    $this->setState($job->id,'conflict','fleet_identity_or_version_changed');
-                    return null;
-                }
+            if ($this->heldForReview($row,$original,trim($job->version_hash))) {
+                $this->setState($job->id,'conflict','identity_or_version_changed');
+                return null;
             }
             if ($this->algorithmMismatch($source,$device)) {
                 $this->setState($job->id,'conflict','algorithm_mismatch');

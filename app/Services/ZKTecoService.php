@@ -312,7 +312,7 @@ class ZKTecoService
             if ($scopedRecords !== []) {
                 $denialReason = null;
                 $fingerprintAuthorization = $fingerprintReview->authorizationMode($request, $device, $this->hasAuthenticatedDeviceToken($request, $device), $denialReason);
-                if ($fingerprintAuthorization === null) {
+                if (!FingerprintScan::trusted($fingerprintAuthorization)) {
                     // Log only fixed reason codes and internal IDs, never credentials or biometric payloads.
                     Log::warning('Fingerprint acknowledgement authorization denied', [
                         'device_id' => $device->id,
