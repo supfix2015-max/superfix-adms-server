@@ -38,11 +38,17 @@ namespace App\Services {
  $row=['employee_code'=>'00001','template_index'=>'0','template_data'=>'dGVzdA==','is_valid'=>true];
  $scan->stage($d,$wire,[$row,$row]);
  expect(count($scan->state($d)['reported'])===1);
+ expect($scan->state($d)['repeats']===1);
  expect($scan->state($d)['seen']===[]);
  expect(!$scan->acknowledge($d,['ID'=>$wire+1,'Return'=>0],$mode));
  expect(!$scan->acknowledge($d,['ID'=>$wire,'Return'=>0],null));
  expect($scan->acknowledge($d,['ID'=>$wire,'Return'=>0],$mode));
  expect(!FingerprintScan::confirmable($scan->state($d),1));
  expect(!$scan->start($d,5,true));
+ $d->id=9;
+ expect($scan->start($d,5));
+ expect(!$scan->start($d,5,true,true));
+ $d->id=4;
+ expect($scan->state($d)["wire"]===$wire);
  echo "Scenario passed\n";
 }

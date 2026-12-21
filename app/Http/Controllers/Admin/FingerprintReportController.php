@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\FingerprintInventory;
+use App\Services\FingerprintTerminalInfo;
 use App\Services\FingerprintReport;
 use App\Services\FingerprintApproval;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ final class FingerprintReportController extends Controller
         $request->validate(['q'=>'nullable|string|max:80','from'=>'nullable|integer','to'=>'nullable|integer',
             'show'=>'nullable|in:all,versions,names,gaps,held','page'=>'nullable|integer|min:1']);
         $report=FingerprintReport::load();
+        $comparison=$report ? FingerprintTerminalInfo::compare($report['branches']) : null;
         $rows=[];
         $nameConflicts=$unresolved=0;
         if ($report) {
@@ -51,7 +53,7 @@ final class FingerprintReportController extends Controller
         $total=count($rows);
         $page=max(1,(int)$request->input('page',1));
         $rows=array_slice($rows,($page-1)*30,30);
-        return response()->view('admin.biometrics.report',compact('report','rows','total','page','nameConflicts','unresolved'))
+        return response()->view('admin.biometrics.report',compact('report','comparison','rows','total','page','nameConflicts','unresolved'))
             ->header('Cache-Control','private, no-store');
     }
 }

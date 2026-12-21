@@ -20,15 +20,20 @@
             <a href="{{ route('admin.biometrics.report',['show'=>'names']) }}">{{ $nameConflicts }} badges with conflicting names</a>
             <span>{{ $unresolved }} badges requiring identity review (including name conflicts)</span>
         </div>
-        <details class="mt-2">
-            <summary>Potential gaps by branch</summary>
-            <table class="table table-sm"><thead><tr><th>Branch</th><th>Received</th><th>Potential gaps</th></tr></thead>
+        <details class="mt-2" @if($comparison['different']) open @endif>
+            <summary>Terminal counts · {{ $comparison['matched'] }} equal · {{ $comparison['different'] }} different · {{ $comparison['unknown'] }} unavailable</summary>
+            <p class="small">Difference = last reported terminal count minus saved unique slots. Counts may be from different times. Equal totals do not verify individual fingerprints.
+                <a href="{{ route('admin.biometrics.inventory',['checks'=>1]) }}">Recheck a branch</a></p>
+            <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Branch</th><th>Algorithm</th><th>Users</th><th>Terminal prints</th><th>Saved slots</th><th>Difference</th><th>Potential gaps</th></tr></thead>
             <tbody>
             @foreach($report['branches'] as $id=>$d)
-                <tr><td><a href="{{ route('admin.biometrics.report',['to'=>$id]) }}">{{ $d['name'] }}</a></td>
-                    <td>{{ $d['received'] }}</td><td>{{ $c['slots']-$d['received'] }}</td></tr>
+                @php($info=$comparison['rows'][$id])
+                <tr class="{{ $info['delta'] ? 'table-warning' : '' }}"><td><a href="{{ route('admin.biometrics.report',['to'=>$id]) }}">{{ $d['name'] }}</a></td>
+                    <td>{{ $info['algorithm'] ?? '—' }}</td><td>{{ $info['users'] ?? '—' }}</td>
+                    <td>{{ $info['prints'] ?? '—' }}</td><td>{{ $d['received'] }}</td>
+                    <td><strong>{{ $info['delta']===null ? '—' : sprintf('%+d',$info['delta']) }}</strong></td><td>{{ $c['slots']-$d['received'] }}</td></tr>
             @endforeach
-            </tbody></table>
+            </tbody></table></div>
         </details>
     </div>
     <div class="card p-3">

@@ -31,17 +31,21 @@
     @if(config('zkteco.fingerprint_review_serial_only'))
     <p class="small mt-2">Serial preview requests a read from allowlisted terminals. Reported slots are temporary and cannot authorize delivery. New enrollments during capture may be staged too. Avoid enrolling during capture and recheck afterward.</p>
     @endif
-    <details class="mt-3" @if(!$total) open @endif>
+    <details class="mt-3" @if(!$total || session("fleet_status") || request("checks")) open @endif>
         <summary>Check device responses and confirm counts</summary>
-        <p class="small mt-2">Enter the total enrolled fingers shown on each terminal after uploads stop. A command acknowledgment alone does not verify completeness. Scans expire after 24 hours.</p>
+        <p class="small mt-2">INFO is the last reported device count. The difference can change during capture. Repeats count identical uploads for the same employee and finger in this preview. Enter the total enrolled fingers shown on each terminal after uploads stop. A command acknowledgment alone does not verify completeness. Scans expire after 24 hours.</p>
         <div class="table-responsive"><table class="table table-sm align-middle">
-        <thead><tr><th>Branch / serial</th><th>Connection</th><th>Scan</th><th>Received slots</th><th>Terminal count</th></tr></thead>
+        <thead><tr><th>Branch / serial</th><th>Connection</th><th>Scan</th><th>Received slots</th><th>INFO prints</th><th>Difference</th><th>Repeats</th><th>Terminal count</th><th>Read one branch</th></tr></thead>
         <tbody>
         @foreach($devices as $d)
             @php($s=$scans[$d->id])
+            @php($info=$comparison['rows'][$d->id])
             <tr><td>{{ $d->name }} <small>{{ $d->serial_number }}</small></td><td>{{ $d->status }}</td>
             <td>{{ \App\Services\FingerprintScan::label($s) }}</td>
             <td>{{ count($s['reported'] ?? []) + count($s['seen'] ?? []) }}</td>
+            <td>{{ $info['prints'] ?? '—' }}</td>
+            <td class="{{ $info['delta'] ? 'table-warning' : '' }}">{{ $info['delta']===null ? '—' : sprintf('%+d',$info['delta']) }}</td>
+            <td>{{ \App\Services\FingerprintScan::preliminary($s) ? ($s['repeats'] ?? '—') : '—' }}</td>
             <td>
             @if(\App\Services\FingerprintScan::preliminary($s))
                 {{ \App\Services\FingerprintScan::windowOpen($s) ? 'Capturing · no sync' : 'Preview only' }}
@@ -58,6 +62,14 @@
             @else
                 Waiting
             @endif
+            </td><td>
+                @if($canPreview($d))
+                <form method="post" action="{{ route('admin.biometrics.inventory') }}" onsubmit="return confirm('Replace this branch’s temporary preview? Avoid new enrollments during capture. The saved comparison stays unchanged.')">
+                    @csrf
+                    <input type="hidden" name="device" value="{{ $d->id }}">
+                    <button class="btn btn-sm btn-outline-secondary" name="action" value="preview_one">Recheck branch</button>
+                </form>
+                @endif
             </td></tr>
         @endforeach
         </tbody></table></div>

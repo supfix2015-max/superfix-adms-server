@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\FingerprintInventory;
+use App\Services\FingerprintTerminalInfo;
 use App\Services\FingerprintReviewService;
 use App\Services\FingerprintScan;
 use Illuminate\Http\Request;
@@ -16,8 +17,20 @@ final class FingerprintInventoryController extends Controller
         abort_unless(strcasecmp($request->getHost(),'at2.superfix.ae')===0,404);
         $actor=(int)$request->user()->getAuthIdentifier();
         $post=$request->isMethod('post');
-        $action=$post ? $request->validate(['action'=>'required|in:collect,preview,confirm,sync'])['action'] : '';
+        $action=$post ? $request->validate(['action'=>'required|in:collect,preview,preview_one,confirm,sync'])['action'] : '';
         $back=fn($message)=>redirect()->route('admin.biometrics.inventory')->with('fleet_status',$message);
+        $canPreview=static fn($d)=>config('zkteco.fingerprint_review_dispatch')
+            && config('zkteco.fingerprint_review_serial_only')
+            && $d->status===\App\Models\Device::STATUS_ACTIVE
+            && in_array($d->serial_number,config('zkteco.fingerprint_review_serial_only_serials',[]),true);
+        if ($action==='preview_one') {
+            $id=$request->validate(['device'=>'required|integer|min:1'])['device'];
+            $device=$review->targets()->firstWhere('id',$id);
+            abort_unless($device && $canPreview($device),403);
+            return $back($scan->start($device,$actor,true,true)
+                ? "Read queued for {$device->name}. Refresh to check progress."
+                : "No read queued for {$device->name}. Current scan is protected or too recent.");
+        }
         if (in_array($action,['collect','preview'],true)) {
             if (!config('zkteco.fingerprint_review_dispatch')) return $back('Fingerprint polling is disabled.');
             $count=0;
@@ -79,8 +92,15 @@ final class FingerprintInventoryController extends Controller
             }
             return $back("$added device decisions recorded. $held slots held for review. Check delivery status for acknowledgments and conflicts.");
         }
+        $branches=[];
+        foreach ($data['devices'] as $id=>$device) {
+            $s=$data['scans'][$id];
+            $branches[$id]=['name'=>$device->name,'received'=>empty($s['sent']) ? null
+                : count($s['reported'] ?? [])+count($s['seen'] ?? [])];
+        }
+        $comparison=FingerprintTerminalInfo::compare($branches);
         return response()->view('admin.biometrics.inventory',array_merge($data,
-            compact('rows','query','from','to','show','page','total','copies','signature')))
+            compact('comparison','canPreview','rows','query','from','to','show','page','total','copies','signature')))
             ->header('Cache-Control','private, no-store');
     }
 }

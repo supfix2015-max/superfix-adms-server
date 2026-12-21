@@ -34,13 +34,15 @@ final class FingerprintScan
         });
     }
 
-    public function start(Device $device, int $actor, bool $preview=false): bool
+    public function start(Device $device, int $actor, bool $preview=false, bool $protectVerified=false): bool
     {
-        return $this->change($device, function (&$s) use ($actor,$preview) {
+        return $this->change($device, function (&$s) use ($actor,$preview,$protectVerified) {
+            if ($protectVerified && $s && time()-$s['created']<86400
+                && (!empty($s['confirmed']) || self::trusted($s['mode'] ?? null) || empty($s['preview']))) return false;
             if ($s && self::windowOpen($s)) return false;
             if ($s && ($s['sent'] || !$preview || !empty($s['preview'])) && (time()-$s['created'] < 300 || (!$s['sent'] && time()-$s['created'] < 3600))) return false;
             $s = ['wire'=>random_int(1500000000,1599999999),'created'=>time(),'actor'=>$actor,
-                'preview'=>$preview,'reported'=>[],'sent'=>0,'last'=>0,'ack'=>null,'seen'=>[],'confirmed'=>null,'invalid'=>false];
+                'preview'=>$preview,'repeats'=>0,'reported'=>[],'sent'=>0,'last'=>0,'ack'=>null,'seen'=>[],'confirmed'=>null,'invalid'=>false];
             return true;
         });
     }
@@ -94,7 +96,10 @@ final class FingerprintScan
                 }
                 $digest=strtoupper(hash('sha256',$value));
                 if (isset($s['reported'][$key]) && $s['reported'][$key]!==$digest) $s['invalid']=true;
-                if (($s['reported'][$key] ?? null)===$digest) continue;
+                if (($s['reported'][$key] ?? null)===$digest) {
+                    $s['repeats']=($s['repeats'] ?? 0)+1;
+                    continue;
+                }
                 $s['reported'][$key]=$digest;
                 $batch[$key]=$value;
             }
