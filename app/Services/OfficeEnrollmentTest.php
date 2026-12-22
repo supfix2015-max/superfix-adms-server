@@ -6,20 +6,33 @@ use App\Models\Device;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 
-/** One fixed lab prompt. No directory writes, template delivery or changes to command privileges. */
+/** One operator-confirmed lab prompt. No directory writes, template delivery or changes to command privileges. */
 final class OfficeEnrollmentTest
 {
-    public const PIN = '909091';
+    public const CANDIDATES = ['909092','909093','909094','909095','909096'];
     private const KEY = 'office-ua300:prompt:v1';
     private const TTL = 120;
     private const KEEP = 900;
 
     private function cache() { return Cache::store('file'); }
 
+    public function candidate(EmployeeEnrollment $enrollment): ?string
+    {
+        foreach (self::CANDIDATES as $pin) {
+            if ($enrollment->officePinFree($pin)) return $pin;
+        }
+        return null;
+    }
+
     public function status(): ?array
     {
         $s = $this->cache()->get(self::KEY);
         if (!$s) return null;
+        // Preserve cooldown but never dispatch an old, unbound request.
+        if (!isset($s['pin'])) {
+            $s['pin']='909091';
+            if ($s['state']==='waiting') $s['state']='held';
+        }
         if ($s['state']==='waiting' && time() >= $s['until']) $s['state']='expired';
         if ($s['state']==='sent' && time() >= $s['sent']+240) $s['state']='unconfirmed';
         return $s;
@@ -30,9 +43,9 @@ final class OfficeEnrollmentTest
         if (!$this->cache()->put(self::KEY,$s,self::KEEP)) throw new \RuntimeException('Test state unavailable');
     }
 
-    public function start(Device $d,int $actor,EmployeeEnrollment $enrollment): void
+    public function start(Device $d,int $actor,EmployeeEnrollment $enrollment,string $pin): void
     {
-        $this->cache()->lock(self::KEY.':lock',30)->block(3,function () use ($d,$actor,$enrollment) {
+        $this->cache()->lock(self::KEY.':lock',30)->block(3,function () use ($d,$actor,$enrollment,$pin) {
             $previous=$this->status();
             $poll=($d->raw_config ?? [])[PushDiagnostics::POLL]['at'] ?? 0;
             $reason=match (true) {
@@ -41,10 +54,11 @@ final class OfficeEnrollmentTest
                 $poll>time() => 'Office poll timestamp is ahead of server time.',
                 $poll<=time()-180 => 'Last office command poll was '.(time()-$poll).' seconds ago. Wait for a fresh poll.',
                 $previous && time()<$previous['until']+240 => 'Retry in '.($previous['until']+240-time()).' seconds.',
-                default => $enrollment->officeTestBlocker($d),
+                !in_array($pin,self::CANDIDATES,true) || $this->candidate($enrollment)!==$pin => 'Test number changed. Refresh and verify the displayed number before sending.',
+                default => $enrollment->officeTestBlocker($d,$pin),
             };
             if ($reason!==null) throw ValidationException::withMessages(['office_test'=>$reason]);
-            $this->save(['state'=>'waiting','device'=>(int)$d->id,'actor'=>$actor,
+            $this->save(['state'=>'waiting','pin'=>$pin,'device'=>(int)$d->id,'actor'=>$actor,
                 'wire'=>random_int(510000000,519999999),'until'=>time()+self::TTL,
                 'sent'=>null,'code'=>null,'upload'=>false]);
         });
@@ -72,7 +86,8 @@ final class OfficeEnrollmentTest
         return $this->cache()->lock(self::KEY.':lock',30)->block(2,function () use ($d,$enrollment) {
             $s=$this->status();
             if (!$this->matches($d,$s) || $s['state']!=='waiting') return null;
-            if ($enrollment->officeTestBlocker($d)!==null || time()>=$s['until']) {
+            if (!in_array($s['pin'],self::CANDIDATES,true)
+                || $enrollment->officeTestBlocker($d,$s['pin'])!==null || time()>=$s['until']) {
                 $s['state']='held';
                 $this->save($s);
                 return null;
@@ -81,7 +96,7 @@ final class OfficeEnrollmentTest
             $s['state']='sent';
             $s['sent']=time();
             $this->save($s);
-            return "C:{$s['wire']}:ENROLL_FP PIN=".self::PIN."\tFID=2\tRETRY=3\tOVERWRITE=0";
+            return "C:{$s['wire']}:ENROLL_FP PIN={$s['pin']}\tFID=2\tRETRY=3\tOVERWRITE=0";
         });
     }
 
@@ -104,12 +119,14 @@ final class OfficeEnrollmentTest
 
     public function observed(Device $d,iterable $rows): void
     {
+        $pending=$this->status();
+        if (!$this->matches($d,$pending) || !$pending['sent']) return;
         foreach ($rows as $row) {
-            if ($row['employee_code']!==self::PIN || $row['template_index']!=='2'
+            if ($row['employee_code']!==$pending['pin'] || $row['template_index']!=='2'
                 || $row['biometric_type']!=='fingerprint' || empty($row['template_data'])) continue;
-            $this->cache()->lock(self::KEY.':lock',10)->block(2,function () use ($d) {
+            $this->cache()->lock(self::KEY.':lock',10)->block(2,function () use ($d,$pending) {
                 $s=$this->status();
-                if ($this->matches($d,$s) && in_array($s['state'],['sent','reply'],true)
+                if ($this->matches($d,$s) && $s['wire']===$pending['wire'] && in_array($s['state'],['sent','reply'],true)
                     && time()<$s['sent']+240 && !$s['upload']) {
                     $s['upload']=true;
                     $this->save($s);

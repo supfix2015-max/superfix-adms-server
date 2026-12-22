@@ -30,7 +30,9 @@ namespace App\Services {
     class EmployeeEnrollment {
         const OFFICE_SERIAL='BZD5261200843';
         public bool $available=true;
-        public function officeTestBlocker($d){return $this->available ? null : "Busy";}
+        public array $taken=[];
+        public function officePinFree($pin){return !in_array($pin,$this->taken,true);}
+        public function officeTestBlocker($d,$pin){return $this->available && $this->officePinFree($pin) ? null : "Busy";}
     }
     function time(){return $GLOBALS['clock'];}
     require_once __DIR__.'/../app/Services/PushDiagnostics.php';
@@ -44,7 +46,7 @@ namespace App\Services {
     $d=new Device();
     $test=new OfficeEnrollmentTest();
     $en=new EmployeeEnrollment();
-    $start=fn()=>$test->start($d,1,$en);
+    $start=fn()=>$test->start($d,1,$en,'909092');
     $deny($start);
     $d->raw_config=[PushDiagnostics::POLL=>['at'=>1000]];
     $clock=1180;
@@ -52,10 +54,30 @@ namespace App\Services {
     $clock=999;
     $deny($start);
     $clock=1000;
+    $check($test->candidate($en)==='909092');
+    $deny(fn()=>$test->start($d,1,$en,'909091'));
+    $deny(fn()=>$test->start($d,1,$en,'909094'));
+    $en->taken=['909092'];
+    $deny($start);
+    $check($test->candidate($en)==='909093');
+    $test->start($d,1,$en,'909093');
+    $check($test->status()['pin']==='909093');
+    $en->taken[]='909093';
+    $check($test->poll($d,$en)===null && $test->status()['state']==='held');
+    Cache::$data=[];
+    $en->taken=OfficeEnrollmentTest::CANDIDATES;
+    $check($test->candidate($en)===null);
+    $en->taken=['909092'];
+    $test->start($d,1,$en,'909093');
+    $en->taken=[];
+    $check(str_contains($test->poll($d,$en),'PIN=909093'.chr(9)));
+    $test->observed($d,[['employee_code'=>'909092','template_index'=>'2','biometric_type'=>'fingerprint','template_data'=>'mock']]);
+    $check(!$test->status()['upload']);
+    Cache::$data=[];
     $other=clone $d;
     $other->serial_number='OTHER';
-    $deny(fn()=>$test->start($other,1,$en));
-    $deny(fn()=>$test->start($d,0,$en));
+    $deny(fn()=>$test->start($other,1,$en,'909092'));
+    $deny(fn()=>$test->start($d,0,$en,'909092'));
     $en->available=false;
     $deny($start);
     $en->available=true;
@@ -80,14 +102,14 @@ namespace App\Services {
         $id=$test->status()['wire'];
         $ack=['ID'=>$id,'CMD'=>'ENROLL_FP','Return'=>$rc];
         $check(!$test->reply($d,$ack));
-        $check($test->poll($d,$en)==="C:$id:ENROLL_FP PIN=909091\tFID=2\tRETRY=3\tOVERWRITE=0");
+        $check($test->poll($d,$en)==="C:$id:ENROLL_FP PIN=909092\tFID=2\tRETRY=3\tOVERWRITE=0");
         $check($test->poll($d,$en)===null);
         $check(!$test->reply($other,$ack));
         $check(!$test->reply($d,['ID'=>$id+1]+$ack));
         $check(!$test->reply($d,['CMD'=>'OTHER']+$ack));
         $check($test->reply($d,$ack) && $test->status()['code']===$rc);
         $check(!$test->reply($d,$ack));
-        $row=['employee_code'=>'909091','template_index'=>'2','biometric_type'=>'fingerprint','template_data'=>'mock-only'];
+        $row=['employee_code'=>'909092','template_index'=>'2','biometric_type'=>'fingerprint','template_data'=>'mock-only'];
         $test->observed($d,[['template_index'=>'3']+$row]);
         $check(!$test->status()['upload']);
         $test->observed($d,[$row]);

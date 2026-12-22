@@ -108,9 +108,17 @@ final class EmployeeEnrollment
             && DeviceEmployeeRegistrationService::sameName($id['directory'][0],$job->employee_name);
     }
 
-    public function officeTestBlocker(Device $d): ?string
+    public function officePinFree(string $pin): bool
     {
-        $pin = OfficeEnrollmentTest::PIN;
+        return in_array($pin,OfficeEnrollmentTest::CANDIDATES,true)
+            && !$this->employee($pin)->exists()
+            && !DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$pin)->exists()
+            && !$this->jobs()->where('badge',$pin)->exists()
+            && $this->vacant($pin);
+    }
+
+    public function officeTestBlocker(Device $d,string $pin): ?string
+    {
         return match (true) {
             $d->serial_number!==self::OFFICE_SERIAL => 'Wrong terminal.',
             $d->status!==Device::STATUS_ACTIVE => 'The office scanner is offline.',
@@ -120,9 +128,7 @@ final class EmployeeEnrollment
             !$this->ready() || !$this->review->ready() => 'Enrollment or review tables are unavailable.',
             $this->active($d)->exists() => 'An enrollment is still active.',
             $this->busy($d) => 'Office scanner busy. Check roster preview, fingerprint scans and outstanding deliveries.',
-            $this->employee($pin)->exists() => 'Test PIN 909091 conflicts with an ADMS employee or UID.',
-            !$this->vacant($pin) => 'A fingerprint already exists for PIN 909091. Do not overwrite it.',
-            DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$pin)->exists() => 'PIN 909091 exists in Att2000.',
+            !$this->officePinFree($pin) => 'The selected test number is no longer available. Refresh and verify the new number on the scanner.',
             default => null,
         };
     }

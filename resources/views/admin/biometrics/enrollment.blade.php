@@ -24,11 +24,11 @@
 <section class="card mb-3" id="office-test">
   <div class="card-body">
     <h5>Office UA300 · One-time test</h5>
-    <p>{{ $terminal->name }} · {{ $terminal->serial_number }} · TEST 909091 · FID 2 · No overwrite</p>
+    <p>{{ $terminal->name }} · {{ $terminal->serial_number }} · FID 2 · No overwrite</p>
     @error('office_test')<div class="alert alert-warning">{{ $message }}</div>@enderror
     @if($trial)
       <div role="status" class="alert alert-info">
-        {{ strtoupper($trial['state']) }}
+        Previous request · TEST {{ $trial['pin'] }} · {{ strtoupper($trial['state']) }}
         @if($trial['code']!==null) · Return {{ $trial['code'] }} @endif
         @if($trial['upload']) · Matching upload observed @endif
         @if($trial['state']==='waiting') · Waiting for the next poll (up to 120 seconds) @endif
@@ -44,14 +44,22 @@
         <button class="btn btn-outline-secondary" name="action" value="office_cancel">Cancel pending test</button>
       </form>
     @elseif(!$trial || time()>=$trial['until']+240)
+      @if($testPin)
+      <p class="fs-5">Office test ID <strong>{{ $testPin }}</strong> · TEST</p>
+      <p>Verify this ID is unused on the scanner before creating the local test account.
+        Leave any other accounts untouched.</p>
       <p>Only use an empty, local test account. This opens the scanner prompt without creating an employee.
         HTTP is unverified. Cancel at the scanner before touching it to avoid uploading a fingerprint over HTTP.</p>
       <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
         @csrf
         <label class="d-block mb-2"><input type="checkbox" required name="confirm" value="1">
-          I am at the office scanner and verified that 909091 is a local test user with no fingerprints or access privileges.</label>
+          I am at the office scanner and verified that {{ $testPin }} is a local test user with no fingerprints or access privileges.</label>
+        <input type="hidden" name="test_pin" value="{{ $testPin }}">
         <button name="action" value="office_test" class="btn btn-primary">Send Office Test</button>
       </form>
+      @else
+      <div class="alert alert-warning">No free test number could be confirmed. Do not delete or overwrite any fingerprints.</div>
+      @endif
     @else
       <small>Manual retry available six minutes after the previous request. Refresh to check.</small>
     @endif

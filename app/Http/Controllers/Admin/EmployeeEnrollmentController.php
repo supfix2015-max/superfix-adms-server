@@ -31,7 +31,8 @@ final class EmployeeEnrollmentController extends Controller
                     if ($action==='office_cancel') {
                         $test->cancel();
                     } else {
-                        $test->start($terminal,$actor,$service);
+                        $pin=$request->input('test_pin');
+                        $test->start($terminal,$actor,$service,is_string($pin)?$pin:'');
                         logger()->info('Office test requested',['actor'=>$actor,'device_id'=>$terminal->id]);
                     }
                     return redirect()->route($route);
@@ -70,10 +71,16 @@ final class EmployeeEnrollmentController extends Controller
             && time()-$job->created_epoch>=EnrollmentProtocol::TTL) $state='expired';
         $active=in_array($state,EnrollmentProtocol::ACTIVE,true);
         $trial=$terminal?$test->status():null;
+        $testPin=null;
+        if ($ready && $terminal && !EmployeeEnrollment::enabled($terminal)
+            && (!$trial || time()>=$trial['until']+240)) {
+            try { $testPin=$test->candidate($service); }
+            catch (\Throwable) { logger()->warning('Office test number check unavailable'); }
+        }
         $online=$devices->filter(fn($d)=>$service->online($d));
         $targets=$job?$service->destinations($job,$branches):[];
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
-        return response()->view('admin.biometrics.enrollment',compact('trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
+        return response()->view('admin.biometrics.enrollment',compact('testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
             ->header('Cache-Control','private, no-store');
     }
 }
