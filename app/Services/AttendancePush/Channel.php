@@ -31,12 +31,10 @@ final class Channel
             if ($this->stage !== 'setup' || !in_array($deviceVersion, self::VERSIONS, true)) {
                 $this->reject();
             }
-            foreach (array_reverse(self::VERSIONS) as $version) {
-                if (version_compare($version, $deviceVersion, '<=') && $this->session->supports($this->serial, $version)) {
-                    $this->version = $version;
-                    $this->stage = 'publickey';
-                    return "PushProtVer={$version}\r\n";
-                }
+            if ($this->session->supports($this->serial, $deviceVersion)) {
+                $this->version = $deviceVersion;
+                $this->stage = 'publickey';
+                return "PushProtVer={$deviceVersion}\r\n";
             }
         } catch (Throwable) {
             $this->reject();

@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Device;
+use App\Services\AttendancePush\SetupEvidence;
 use App\Services\EmployeeEnrollment;
 use App\Services\TerminalRegistry;
 use Illuminate\Contracts\Console\Kernel;
@@ -23,7 +24,8 @@ try {
     ];
     $eligible = !in_array(false, $gates, true);
     $gates['verified_poll_last_180s'] = $eligible ? $service->online($device) : null;
-    echo json_encode(['office_enrollment_prerequisites'=>$gates,
+    echo json_encode(['observations'=>SetupEvidence::report($device->raw_config ?? [], time()),
+        'office_enrollment_prerequisites'=>$gates,
         'registry_sync_out'=>TerminalRegistry::allows($serial, 'sync_out')], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT).PHP_EOL;
     exit($eligible && $gates['verified_poll_last_180s'] ? 0 : 2);
 } catch (Throwable) {

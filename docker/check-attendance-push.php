@@ -50,6 +50,9 @@ require_once __DIR__.'/../app/Services/AttendancePush/Channel.php';
         $check($sdk->closed);
     }
     $sdk = $vendor();
+    $denied(fn () => $start($sdk)->negotiate('2.4.1'));
+    $check($sdk->closed);
+    $sdk = $vendor();
     $sdk->supported = '2.4.1';
     $check($start($sdk)->negotiate('2.4.1') === "PushProtVer=2.4.1\r\n");
     $denied(fn () => $start($sdk)->negotiate('2.4.0'));
@@ -67,7 +70,7 @@ require_once __DIR__.'/../app/Services/AttendancePush/Channel.php';
     foreach (['unverified','wrong-device','bad-packet','wrong-route','plain','success'] as $mode) {
         $sdk = $vendor();
         $ch = $start($sdk);
-        $check($ch->negotiate('2.4.1') === "PushProtVer=2.4.0\r\n");
+        $check($ch->negotiate('2.4.0') === "PushProtVer=2.4.0\r\n");
         $check($ch->exchange('TEST','publickey',"PublicKey=a+b=\r\n") === 'PublicKey=public');
         $check($ch->exchange('TEST','factors','Factors=sample') === 'Factors=reply');
         $sdk->trusted = $mode !== 'unverified';
