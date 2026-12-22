@@ -13,10 +13,52 @@
         @if($errors->any())
             <div class="alert alert-warning">{{ $errors->first() }}</div>
         @endif
+        @php $officeReceipts = app(\App\Services\OfficeFingerprintInbox::class)->dashboard(); @endphp
+        <div class="border rounded p-3 mb-3" id="office-receipts">
+            <h6 class="fw-bold">Office UA300 · Saved fingerprints</h6>
+            <p class="small text-muted">Local review only. Accepting or rejecting a receipt does not create employees, delete fingerprints or send them to branches.</p>
+            @if($officeReceipts === null)
+                <div class="text-warning">Office records unavailable. Refresh to retry.</div>
+            @elseif(empty($officeReceipts['items']))
+                <div class="text-muted">No saved office fingerprints on this page.</div>
+            @else
+                <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>PIN</th><th>Finger</th><th>Saved (UTC)</th><th>Review</th></tr></thead>
+                    <tbody>
+                    @foreach($officeReceipts['items'] as $ref=>$receipt)
+                        <tr>
+                            <td class="fw-bold">{{ $receipt['pin'] }}</td>
+                            <td>FID {{ $receipt['slot'] }}</td>
+                            <td>{{ $receipt['time'] }}</td>
+                            <td>
+                                @if($receipt['status']==='Pending')
+                                    <form method="post" action="{{ route('admin.biometrics.office-review',$receipt['id']) }}">
+                                        @csrf
+                                        <input type="hidden" name="reference" value="{{ $ref }}">
+                                        <label class="small me-2"><input type="checkbox" name="confirm" value="1" required> Confirm local review</label>
+                                        <button type="submit" class="btn btn-sm btn-outline-primary" name="choice" value="accept">Accept locally</button>
+                                        <button type="submit" class="btn btn-sm btn-outline-danger" name="choice" value="reject">Reject locally</button>
+                                    </form>
+                                @else
+                                    {{ $receipt['status'] }}
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+                </div>
+            @endif
+            @if($officeReceipts && $officeReceipts['page'])
+                {{ $officeReceipts['page']->fragment('office-receipts')->links() }}
+            @endif
+        </div>
+        <h6 class="fw-bold">Branch approvals</h6>
         @if(!$inbox)
             <div class="text-warning">Review unavailable. Check the fingerprint baseline and SQL connections.</div>
         @elseif($inbox['pending']->isEmpty())
-            <p class="text-muted mb-0">No new fingerprints on this page.
+            <p class="text-muted mb-0">No pending branch fingerprints on this page.
                 <a href="{{ route('admin.dashboard') }}">Refresh</a></p>
         @else
             @unless(config('zkteco.fingerprint_review_dispatch'))

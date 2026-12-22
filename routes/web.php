@@ -34,6 +34,7 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(fun
     Route::get('/biometrics/report', \App\Http\Controllers\Admin\FingerprintReportController::class)->name('biometrics.report');
     Route::get('/biometrics/review', [BiometricReviewController::class, 'index'])->name('biometrics.review');
     Route::post('/employees/device-registration/{registration}/reject', [DeviceEmployeeRegistrationController::class,'reject'])->whereNumber('registration')->name('employees.device-registration.reject');
+    Route::post('/biometrics/office/{biometric}/review', [BiometricReviewController::class,'reviewOffice'])->whereNumber('biometric')->name('biometrics.office-review');
     Route::post('/biometrics/inbox/{biometric}/identity', [BiometricReviewController::class,'identity'])->whereNumber('biometric')->name('biometrics.identity');
     Route::post('/biometrics/inbox/{biometric}/confirm', [BiometricReviewController::class,'confirmIdentity'])->whereNumber('biometric')->name('biometrics.confirmIdentity');
     Route::post('/biometrics/inbox/{biometric}', [BiometricReviewController::class, 'inbox'])->whereNumber('biometric')->name('biometrics.inbox');

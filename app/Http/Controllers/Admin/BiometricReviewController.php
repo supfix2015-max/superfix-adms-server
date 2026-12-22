@@ -163,6 +163,18 @@ final class BiometricReviewController extends Controller
             .$r['code'].'. No fingerprint sent. Review each finger separately.');
     }
 
+    public function reviewOffice(Request $request,int $biometric,\App\Services\OfficeFingerprintInbox $office): RedirectResponse
+    {
+        $this->guard($request);
+        $data=$request->validate([
+            'reference'=>['required','string','regex:/^[a-f0-9]{64}$/D'],
+            'choice'=>['required',Rule::in(['accept','reject'])],
+            'confirm'=>['required','accepted'],
+        ]);
+        $office->review($biometric,$data['reference'],$data['choice'],(int)$request->user()->getAuthIdentifier());
+        return redirect()->route('admin.dashboard')->with('fingerprint_result','Office review saved. No deliveries queued.');
+    }
+
     public function inbox(Request $request, int $biometric, \App\Services\NewFingerprintInbox $inbox): RedirectResponse
     {
         $this->guard($request);

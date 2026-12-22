@@ -33,7 +33,8 @@
         @if($trial['upload']) · Matching upload observed @endif
         @if($trial['state']==='waiting') · Waiting for the next poll (up to 120 seconds) @endif
         @if($trial['state']==='sent') · Check the scanner. No automatic resend. @endif
-        @if($trial['state']==='reply') · Reply only. Check the scanner. @endif
+        @if($trial['state']==='reply' && !$trial['upload']) · Reply only. Check the scanner. @endif
+        @if($trial['upload']) <a href="{{ route('admin.dashboard') }}#office-receipts">Review saved fingerprints</a> @endif
         @if($trial['state']==='unconfirmed') · Check the terminal before retrying. @endif
       </div>
     @endif
