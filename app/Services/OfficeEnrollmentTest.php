@@ -35,12 +35,15 @@ final class OfficeEnrollmentTest
         $this->cache()->lock(self::KEY.':lock',30)->block(3,function () use ($d,$actor,$enrollment) {
             $previous=$this->status();
             $poll=($d->raw_config ?? [])[PushDiagnostics::POLL]['at'] ?? 0;
-            if ($actor<1 || $d->serial_number!==EmployeeEnrollment::OFFICE_SERIAL
-                || !is_int($poll) || $poll>time() || $poll<=time()-180
-                || ($previous && time()<$previous['until']+240)
-                || !$enrollment->officeTestAvailable($d)) {
-                throw ValidationException::withMessages(['office_test'=>'Check recent office polling, registry rights, test PIN conflicts and active jobs. Allow six minutes between attempts.']);
-            }
+            $reason=match (true) {
+                $actor<1 || $d->serial_number!==EmployeeEnrollment::OFFICE_SERIAL => 'Invalid office test request.',
+                !is_int($poll) || $poll<=0 => 'No office command poll recorded. Wait for /iclock/getrequest.',
+                $poll>time() => 'Office poll timestamp is ahead of server time.',
+                $poll<=time()-180 => 'Last office command poll was '.(time()-$poll).' seconds ago. Wait for a fresh poll.',
+                $previous && time()<$previous['until']+240 => 'Retry in '.($previous['until']+240-time()).' seconds.',
+                default => $enrollment->officeTestBlocker($d),
+            };
+            if ($reason!==null) throw ValidationException::withMessages(['office_test'=>$reason]);
             $this->save(['state'=>'waiting','device'=>(int)$d->id,'actor'=>$actor,
                 'wire'=>random_int(510000000,519999999),'until'=>time()+self::TTL,
                 'sent'=>null,'code'=>null,'upload'=>false]);
@@ -69,7 +72,7 @@ final class OfficeEnrollmentTest
         return $this->cache()->lock(self::KEY.':lock',30)->block(2,function () use ($d,$enrollment) {
             $s=$this->status();
             if (!$this->matches($d,$s) || $s['state']!=='waiting') return null;
-            if (!$enrollment->officeTestAvailable($d) || time()>=$s['until']) {
+            if ($enrollment->officeTestBlocker($d)!==null || time()>=$s['until']) {
                 $s['state']='held';
                 $this->save($s);
                 return null;

@@ -30,7 +30,7 @@ namespace App\Services {
     class EmployeeEnrollment {
         const OFFICE_SERIAL='BZD5261200843';
         public bool $available=true;
-        public function officeTestAvailable($d){return $this->available;}
+        public function officeTestBlocker($d){return $this->available ? null : "Busy";}
     }
     function time(){return $GLOBALS['clock'];}
     require_once __DIR__.'/../app/Services/PushDiagnostics.php';
@@ -47,6 +47,11 @@ namespace App\Services {
     $start=fn()=>$test->start($d,1,$en);
     $deny($start);
     $d->raw_config=[PushDiagnostics::POLL=>['at'=>1000]];
+    $clock=1180;
+    $deny($start);
+    $clock=999;
+    $deny($start);
+    $clock=1000;
     $other=clone $d;
     $other->serial_number='OTHER';
     $deny(fn()=>$test->start($other,1,$en));

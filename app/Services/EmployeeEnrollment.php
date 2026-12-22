@@ -32,7 +32,7 @@ final class EmployeeEnrollment
         $sources = $branches->keyBy('id');
         $office = Device::query()->where('serial_number', self::OFFICE_SERIAL)
             ->whereIn('status', [Device::STATUS_ACTIVE, Device::STATUS_OFFLINE])
-            ->limit(2)->get(['id','name','serial_number','status','last_seen','last_heartbeat']);
+            ->limit(2)->get(['id','name','serial_number','status','last_seen','last_heartbeat','raw_config']);
         if ($office->count() === 1 && $office->first()->serial_number === self::OFFICE_SERIAL) {
             $terminal = $office->first();
             $sources->put($terminal->id, $terminal);
@@ -108,16 +108,23 @@ final class EmployeeEnrollment
             && DeviceEmployeeRegistrationService::sameName($id['directory'][0],$job->employee_name);
     }
 
-    public function officeTestAvailable(Device $d): bool
+    public function officeTestBlocker(Device $d): ?string
     {
         $pin = OfficeEnrollmentTest::PIN;
-        return $d->serial_number === self::OFFICE_SERIAL && $d->status === Device::STATUS_ACTIVE
-            && !self::enabled($d) && TerminalRegistry::allows(self::OFFICE_SERIAL,'enrollment')
-            && TerminalRegistry::allows(self::OFFICE_SERIAL,'fingerprints')
-            && $this->ready() && $this->review->ready()
-            && !$this->active($d)->exists() && !$this->busy($d)
-            && !$this->employee($pin)->exists() && $this->vacant($pin)
-            && !DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$pin)->exists();
+        return match (true) {
+            $d->serial_number!==self::OFFICE_SERIAL => 'Wrong terminal.',
+            $d->status!==Device::STATUS_ACTIVE => 'The office scanner is offline.',
+            self::enabled($d) => 'Normal enrollment is enabled. The office test is unavailable.',
+            !TerminalRegistry::allows(self::OFFICE_SERIAL,'enrollment') => 'Office enrollment permission is off.',
+            !TerminalRegistry::allows(self::OFFICE_SERIAL,'fingerprints') => 'Office fingerprint reception is paused.',
+            !$this->ready() || !$this->review->ready() => 'Enrollment or review tables are unavailable.',
+            $this->active($d)->exists() => 'An enrollment is still active.',
+            $this->busy($d) => 'Office scanner busy. Check roster preview, fingerprint scans and outstanding deliveries.',
+            $this->employee($pin)->exists() => 'Test PIN 909091 conflicts with an ADMS employee or UID.',
+            !$this->vacant($pin) => 'A fingerprint already exists for PIN 909091. Do not overwrite it.',
+            DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$pin)->exists() => 'PIN 909091 exists in Att2000.',
+            default => null,
+        };
     }
 
     private function busy(Device $d): bool

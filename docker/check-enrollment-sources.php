@@ -16,7 +16,11 @@ namespace Tests {
             return new self(array_filter($this->rows,fn($item)=>in_array($item->$field,$values,true)));
         }
         public function limit($count) { return new self(array_slice($this->rows,0,$count)); }
-        public function get($key) { return is_array($key)?$this:($this->rows[$key]??null); }
+        public function get($key) {
+            if (!is_array($key)) return $this->rows[$key]??null;
+            if (!in_array('raw_config',$key,true)) throw new \LogicException('Office poll metadata missing');
+            return $this;
+        }
         public function count() { return count($this->rows); }
         public function first() { return array_values($this->rows)[0]??null; }
         public function keyBy($key) {
