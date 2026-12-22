@@ -54,6 +54,29 @@
                 {{ $officeReceipts['page']->fragment('office-receipts')->links() }}
             @endif
         </div>
+        @php $hiliCheck = $inbox ? app(\App\Services\HiliFingerprintCheck::class)->report($inbox['targets']) : null; @endphp
+        <div id="hili-check" class="border rounded p-3 mb-3">
+            <h6 class="fw-bold">Office → Hili · TEST 909092 · FID 2</h6>
+            @if($hiliCheck)
+                <div class="small mb-2">{{ $hiliCheck['name'] }} · {{ $hiliCheck['serial'] }} · Last poll {{ $hiliCheck['poll'] }}</div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-2">
+                        <tbody>
+                        <tr><th>Account</th><td>{{ $hiliCheck['directory'] }} · {{ $hiliCheck['roster'] }}</td></tr>
+                        <tr><th>Enrollment</th><td>{{ $hiliCheck['enrollment'] }} · {{ $hiliCheck['transport'] }} · {{ $hiliCheck['token'] }}</td></tr>
+                        <tr><th>Saved Hili copy</th><td>{{ $hiliCheck['stored'] }}</td></tr>
+                        <tr><th>Latest scan</th><td>{{ $hiliCheck['scan'] }} · {{ $hiliCheck['scan_label'] }}
+                            @if($hiliCheck['scan_time']) · {{ $hiliCheck['scan_time'] }} UTC @endif</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="small text-muted mb-1">Read-only comparison of saved records. A missing record does not prove the scanner is empty. No transfer requested by this panel.</p>
+                <a class="me-3" href="{{ url('/admin/devices/roster-preview') }}">Device roster</a>
+                <a href="{{ route('admin.biometrics.inventory') }}">Branch fingerprints</a>
+            @else
+                <span class="text-muted">Cannot verify a unique Hili device or load comparison data. No commands sent.</span>
+            @endif
+        </div>
         <h6 class="fw-bold">Branch approvals</h6>
         @if(!$inbox)
             <div class="text-warning">Review unavailable. Check the fingerprint baseline and SQL connections.</div>
