@@ -343,8 +343,43 @@ final class FingerprintReviewService
                 ->orWhereRaw(self::HASH_SQL.' <> ?',[$hash]))->exists();
     }
 
+    private function officeTestSource(Device $source,EmployeeBiometric $row,?string $ref=null): bool
+    {
+        return $source->serial_number===EmployeeEnrollment::OFFICE_SERIAL
+            && $source->status===Device::STATUS_ACTIVE && OfficeDelivery::lab($row)
+            && TerminalRegistry::allows($source->serial_number,'fingerprints')
+            && app(OfficeFingerprintInbox::class)->approved((int)$row->id,$this->version($row),$ref)
+            && EmployeeBiometric::query()->where('employee_code',OfficeDelivery::PIN)
+                ->where('biometric_type','fingerprint')->where('template_index',2)->count()===1;
+    }
+
+    public function queueHiliTest(int $id,string $ref,int $actor): void
+    {
+        if ($actor<1 || !$this->ready()) $this->invalid('Delivery unavailable.');
+        $this->db()->transaction(function () use ($id,$ref,$actor) {
+            $targets=Device::query()->where('serial_number',OfficeDelivery::HILI)->lockForUpdate()->limit(2)->get();
+            if ($targets->count()!==1 || !$this->registered($target=$targets->first())) $this->invalid('Check Hili registration.');
+            if ($reason=OfficeDelivery::blocker($target)) $this->invalid($reason);
+            $row=EmployeeBiometric::query()->whereKey($id)->lockForUpdate()->firstOrFail();
+            $source=Device::query()->find($row->device_id);
+            if (!$source || !$this->officeTestSource($source,$row,$ref) || !$this->validTemplate($row)
+                || !$this->sourceFingerprintMatches($row) || $this->algorithmMismatch($source,$target)
+                || app(DeviceEmployeeRegistrationService::class)->blocked(OfficeDelivery::PIN,(int)$target->id)
+                || $this->rows()->where('employee_code',OfficeDelivery::PIN)->exists()
+                || $this->rows()->where('target_device_id',$target->id)->whereIn('state',['pending_user','pending_fp','sent_user','sent_fp'])->exists())
+                $this->invalid('Check source approval, previous requests, conflicts and active deliveries.');
+            $this->rows()->insert([
+                'source_biometric_id'=>$id,'version_hash'=>$this->version($row),'source_device_id'=>$source->id,
+                'employee_code'=>OfficeDelivery::PIN,'finger_slot'=>2,'approved_by'=>$actor,
+                'created_at'=>now('UTC'),'updated_at'=>now('UTC'),'target_device_id'=>$target->id,
+                'target_serial'=>OfficeDelivery::HILI,'user_name'=>'TEST','state'=>'pending_user','last_result'=>OfficeDelivery::MARK,
+            ]);
+        },3);
+    }
+
     public function next(Device $device, ?string $mode=null, bool $secure=false): ?array
     {
+        if ($device->serial_number===OfficeDelivery::HILI) OfficeDelivery::notePoll($device,$mode,$secure);
         // A serial-only poll can request an isolated preview, never take delivery.
         if (!FingerprintScan::trusted($mode) || !$this->ready() || !$this->registered($device)) return null;
         if (!TerminalRegistry::allows($device->serial_number,'sync_out')) return null;
@@ -360,6 +395,12 @@ final class FingerprintReviewService
             if (! $job) return null;
             $enrollment=$job->last_result==='enrollment';
             if ($enrollment && (!$secure || !EmployeeEnrollment::enabled($device))) return null;
+            $lab=$job->last_result===OfficeDelivery::MARK;
+            if ($lab && (!$secure || !OfficeDelivery::target($locked)
+                || strtotime($job->created_at.' UTC')<time()-300 || OfficeDelivery::blocker($locked,true)!==null)) {
+                $this->setState($job->id,'stale','office_test_conditions_changed');
+                return null;
+            }
             $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
             $original=(string)$row?->employee_code;
             if ($row && (string)$row->employee_code!==(string)$job->employee_code) {
@@ -384,7 +425,7 @@ final class FingerprintReviewService
                 return null;
             }
             $source = Device::query()->find($row->device_id);
-            if (! $source || ! $this->registered($source)) {
+            if (!$source || ($lab ? ($original!==OfficeDelivery::PIN || !$this->officeTestSource($source,$row)) : !$this->registered($source))) {
                 $this->setState($job->id,'stale','source_not_registered');
                 return null;
             }
@@ -392,7 +433,7 @@ final class FingerprintReviewService
                 $this->setState($job->id,'conflict','employee_registration_conflict');
                 return null;
             }
-            if ($this->heldForReview($row,$original,trim($job->version_hash))) {
+            if (!$lab && $this->heldForReview($row,$original,trim($job->version_hash))) {
                 $this->setState($job->id,'conflict','identity_or_version_changed');
                 return null;
             }
@@ -414,7 +455,7 @@ final class FingerprintReviewService
                 return null;
             }
             // Recheck the immutable badge/name against the original directory.
-            try { $currentName = $this->employeeName($job->employee_code); }
+            try { $currentName = $lab ? 'TEST' : $this->employeeName($job->employee_code); }
             catch (ValidationException) {
                 $this->setState($job->id,'stale','employee_directory_changed');
                 return null;
@@ -436,7 +477,7 @@ final class FingerprintReviewService
                 }
                 $payload = "C:$wire:DATA UPDATE FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}\tSize=$size\tValid=1\tTMP={$row->template_data}";
             }
-            $this->setState($job->id,$isUser?'sent_user':'sent_fp',$enrollment?'enrollment':null,true);
+            $this->setState($job->id,$isUser?'sent_user':'sent_fp',($lab || $enrollment)?$job->last_result:null,true);
             return ['id'=>$wire,'kind'=>$isUser?'USERINFO':'FINGERTMP','payload'=>$payload];
         }, 3);
     }
@@ -454,9 +495,11 @@ final class FingerprintReviewService
             if (! $job) return false;
             $enrollment=$job->last_result==='enrollment';
             if ($enrollment && (!$secure || !EmployeeEnrollment::enabled($device))) return false;
+            $lab=$job->last_result===OfficeDelivery::MARK;
+            if ($lab && (!$secure || !OfficeDelivery::target($device))) return false;
             if ($job->state !== ($isUser?'sent_user':'sent_fp')) return true; // duplicate or late ACK; no mutation
             $returnCode = trim((string) ($record['Return'] ?? ''));
-            if ($returnCode === '0') $this->setState($id,$isUser?'pending_fp':'done',$enrollment && $isUser?'enrollment':'device_ack_0');
+            if ($returnCode === '0') $this->setState($id,$isUser?'pending_fp':'done',($lab || $enrollment) && $isUser?$job->last_result:'device_ack_0');
             else $this->setState($id,'failed','device_rejected_or_unrecognized_ack');
             return true;
         });

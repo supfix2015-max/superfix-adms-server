@@ -79,7 +79,7 @@
 @if(!$branches->has($source->id))
 <div class="alert alert-info">
     {{ $source->name }} · Last contact (UTC) {{ $source->last_seen?->copy()->utc()->format('Y-m-d H:i:s') ?? 'unknown' }}.
-    Enrollment only. This terminal is outside the branch directory. Automatic distribution from this source is unavailable.
+    Office enrollment and fingerprint source. Review each saved version on the dashboard. No automatic distribution.
 </div>
 @endif
 @endforeach
@@ -99,7 +99,7 @@
             <option value="">Choose a verified terminal</option>
             @foreach($devices as $d)
             <option value="{{ $d->id }}" @disabled(!$online->has($d->id)) @selected(old('device')==$d->id)>
-                {{ $d->name }} · {{ $d->serial_number }} {{ $branches->has($d->id) ? '' : '· enrollment only' }}
+                {{ $d->name }} · {{ $d->serial_number }} {{ $branches->has($d->id) ? '' : '· enrollment and source' }}
                 @if(!$online->has($d->id))
                     @if(!config('zkteco.enrollment_dispatch')) · enrollment disabled
                     @elseif(!in_array($d->serial_number,config('zkteco.enrollment_serials',[]),true)) · not on enrollment list

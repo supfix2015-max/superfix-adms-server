@@ -80,14 +80,23 @@ namespace App\Services {
     $check($office->dashboard()['items'][$ref]['status']==='Accepted locally');
     $check(TerminalRegistry::$events[0]->actor===5);
     $deny(fn()=>$office->review(1,$ref,'reject',5));
+    $check(!$office->approved(1,$row->version_hash));
+    $office->review(1,$ref,'source',5);
+    $check($office->approved(1,$row->version_hash));
+    $check($office->dashboard()['items'][$ref]['status']==='Source approved');
+    $deny(fn()=>$office->review(1,$ref,'source',5));
+    $check(!$office->approved(2,$other->version_hash));
     $row->version_hash=str_repeat('B',64);
     $deny(fn()=>$office->review(1,$ref,'accept',5));
+    $check(!$office->approved(1,$row->version_hash));
     $ref=$office::reference($row);
     $check($office->dashboard()['items'][$ref]['status']==='Pending');
     $office->review(1,$ref,'reject',5);
     $check($office->dashboard()['items'][$ref]['status']==='Rejected locally');
+    $deny(fn()=>$office->review(1,$ref,'source',5));
+    $check(!$office->approved(1,$row->version_hash));
     $row->is_valid=0;
     $deny(fn()=>$office->review(1,$office::reference($row),'accept',5));
-    $check(count(TerminalRegistry::$events)===2 && count(TerminalRegistry::$receipts)===2);
+    $check(count(TerminalRegistry::$events)===3 && count(TerminalRegistry::$receipts)===2);
     echo "$count office receipt checks passed.\n";
 }

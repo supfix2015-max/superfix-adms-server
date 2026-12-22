@@ -45,6 +45,7 @@ final class HiliFingerprintCheck
             $summary=PushDiagnostics::display($device->raw_config??[]);
             $directory=DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',self::BADGE)->exists();
             return [
+                'blocker'=>OfficeDelivery::blocker($device),
                 'name'=>$device->name,'serial'=>$serial,'poll'=>$summary['poll_at']??'Unknown',
                 'transport'=>$summary['transport'],'token'=>$summary['token'],
                 'directory'=>$directory?'PIN in HR — stop':'No HR entry',

@@ -168,9 +168,14 @@ final class BiometricReviewController extends Controller
         $this->guard($request);
         $data=$request->validate([
             'reference'=>['required','string','regex:/^[a-f0-9]{64}$/D'],
-            'choice'=>['required',Rule::in(['accept','reject'])],
+            'choice'=>['required',Rule::in(['accept','reject','source','hili_test'])],
             'confirm'=>['required','accepted'],
         ]);
+        if ($data['choice']==='hili_test') {
+            $request->validate(['confirm_empty'=>['required','accepted']]);
+            app(\App\Services\FingerprintReviewService::class)->queueHiliTest($biometric,$data['reference'],(int)$request->user()->getAuthIdentifier());
+            return redirect()->route('admin.dashboard')->with('fingerprint_result','Hili TEST queued. Check Delivery status, then verify with a new branch scan.');
+        }
         $office->review($biometric,$data['reference'],$data['choice'],(int)$request->user()->getAuthIdentifier());
         return redirect()->route('admin.dashboard')->with('fingerprint_result','Office review saved. No deliveries queued.');
     }

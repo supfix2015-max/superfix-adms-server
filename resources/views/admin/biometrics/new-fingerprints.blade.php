@@ -13,10 +13,11 @@
         @if($errors->any())
             <div class="alert alert-warning">{{ $errors->first() }}</div>
         @endif
+        @php $hiliCheck = $inbox ? app(\App\Services\HiliFingerprintCheck::class)->report($inbox['targets']) : null; @endphp
         @php $officeReceipts = app(\App\Services\OfficeFingerprintInbox::class)->dashboard(); @endphp
         <div class="border rounded p-3 mb-3" id="office-receipts">
-            <h6 class="fw-bold">Office UA300 · Saved fingerprints</h6>
-            <p class="small text-muted">Local review only. Accepting or rejecting a receipt does not create employees, delete fingerprints or send them to branches.</p>
+            <h6 class="fw-bold">Office UA300 · Enrollment source</h6>
+            <p class="small text-muted">Approve each fingerprint version separately. Approval creates no employee and sends nothing to branches.</p>
             @if($officeReceipts === null)
                 <div class="text-warning">Office records unavailable. Refresh to retry.</div>
             @elseif(empty($officeReceipts['items']))
@@ -32,16 +33,29 @@
                             <td>FID {{ $receipt['slot'] }}</td>
                             <td>{{ $receipt['time'] }}</td>
                             <td>
-                                @if($receipt['status']==='Pending')
+                                @if(in_array($receipt['status'],['Pending','Accepted locally'],true))
                                     <form method="post" action="{{ route('admin.biometrics.office-review',$receipt['id']) }}">
                                         @csrf
                                         <input type="hidden" name="reference" value="{{ $ref }}">
-                                        <label class="small me-2"><input type="checkbox" name="confirm" value="1" required> Confirm local review</label>
-                                        <button type="submit" class="btn btn-sm btn-outline-primary" name="choice" value="accept">Accept locally</button>
+                                        <label class="small me-2"><input type="checkbox" name="confirm" value="1" required> Confirm review</label>
+                                        <button type="submit" class="btn btn-sm btn-outline-primary" name="choice" value="source">Approve source</button>
+                                        @if($receipt['status']==='Pending')
+                                        <button type="submit" class="btn btn-sm btn-outline-secondary" name="choice" value="accept">Accept locally</button>
                                         <button type="submit" class="btn btn-sm btn-outline-danger" name="choice" value="reject">Reject locally</button>
+                                        @endif
                                     </form>
                                 @else
                                     {{ $receipt['status'] }}
+                                    @if($receipt['status']==='Source approved' && $receipt['pin']==='909092' && $receipt['slot']==='2' && $hiliCheck)
+                                        <form class="mt-2" method="post" action="{{ route('admin.biometrics.office-review',$receipt['id']) }}">
+                                            @csrf
+                                            <input type="hidden" name="reference" value="{{ $ref }}">
+                                            <input type="hidden" name="choice" value="hili_test">
+                                            <label class="small d-block"><input type="checkbox" name="confirm_empty" value="1" required> I checked the complete Hili roster and PIN 909092 is free.</label>
+                                            <label class="small d-block"><input type="checkbox" name="confirm" value="1" required> Create TEST on Hili only, then send FID 2 after the device acknowledges the account.</label>
+                                            <button class="btn btn-sm btn-primary mt-1" type="submit" @disabled($hiliCheck['blocker']!==null)>Send test to Hili</button>
+                                        </form>
+                                    @endif
                                 @endif
                             </td>
                         </tr>
@@ -54,7 +68,7 @@
                 {{ $officeReceipts['page']->fragment('office-receipts')->links() }}
             @endif
         </div>
-        @php $hiliCheck = $inbox ? app(\App\Services\HiliFingerprintCheck::class)->report($inbox['targets']) : null; @endphp
+
         <div id="hili-check" class="border rounded p-3 mb-3">
             <h6 class="fw-bold">Office → Hili · TEST 909092 · FID 2</h6>
             @if($hiliCheck)
@@ -62,6 +76,7 @@
                 <div class="table-responsive">
                     <table class="table table-sm mb-2">
                         <tbody>
+                        <tr><th>Test delivery</th><td>{{ $hiliCheck['blocker'] ?? 'Check source approval and confirm the account is absent before sending.' }}</td></tr>
                         <tr><th>Account</th><td>{{ $hiliCheck['directory'] }} · {{ $hiliCheck['roster'] }}</td></tr>
                         <tr><th>Enrollment</th><td>{{ $hiliCheck['enrollment'] }} · {{ $hiliCheck['transport'] }} · {{ $hiliCheck['token'] }}</td></tr>
                         <tr><th>Saved Hili copy</th><td>{{ $hiliCheck['stored'] }}</td></tr>

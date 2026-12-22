@@ -8,7 +8,7 @@ use Illuminate\Validation\ValidationException;
 /** Review office receipts independently of HR identities and branch delivery. */
 final class OfficeFingerprintInbox
 {
-    private const EVENTS = ['office_fp_accepted'=>'Accepted locally','office_fp_rejected'=>'Rejected locally'];
+    private const EVENTS = ['office_fp_accepted'=>'Accepted locally','office_fp_rejected'=>'Rejected locally','office_fp_source'=>'Source approved'];
 
     private function office(): ?int
     {
@@ -49,6 +49,21 @@ final class OfficeFingerprintInbox
             ->whereIn('event_name',array_keys(self::EVENTS))->whereIn('detail',$refs);
     }
 
+    public function approved(int $id,string $hash,?string $reference=null): bool
+    {
+        $office=$this->office();
+        $row=$office?$this->records($office)->where('id',$id)->first():null;
+        if (!$row || !self::eligible($row) || !hash_equals((string)$row->version_hash,$hash)) return false;
+        if ($reference!==null && !hash_equals(self::reference($row),$reference)) return false;
+        $events=$this->decisions([self::reference($row)])->get(['event_name']);
+        $ok=false;
+        foreach ($events as $event) {
+            if ($event->event_name==='office_fp_rejected') return false;
+            if ($event->event_name==='office_fp_source') $ok=true;
+        }
+        return $ok;
+    }
+
     public function dashboard(): ?array
     {
         try {
@@ -65,6 +80,7 @@ final class OfficeFingerprintInbox
             }
             if ($items) {
                 foreach ($this->decisions(array_keys($items))->get(['detail','event_name']) as $event) {
+                    if ($event->event_name==='office_fp_accepted' && $items[$event->detail]['status']!=='Pending') continue;
                     $items[$event->detail]['status']=self::EVENTS[$event->event_name];
                 }
             }
@@ -80,14 +96,16 @@ final class OfficeFingerprintInbox
     public function review(int $id,string $reference,string $choice,int $actor): void
     {
         $event=match($choice) {
-            'accept'=>'office_fp_accepted','reject'=>'office_fp_rejected',default=>null,
+            'source'=>'office_fp_source','accept'=>'office_fp_accepted','reject'=>'office_fp_rejected',default=>null,
         };
         if (!$event || $actor<1) abort(403);
         TerminalRegistry::db()->transaction(function () use ($id,$reference,$event,$actor) {
             $office=$this->office();
             $row=$office?$this->records($office)->where('id',$id)->lockForUpdate()->first():null;
             if (!$row || !self::eligible($row) || !hash_equals(self::reference($row),$reference)
-                || $this->decisions([$reference])->exists()) {
+                || ($event==='office_fp_source'
+                    ? $this->decisions([$reference])->whereIn('event_name',['office_fp_rejected','office_fp_source'])->exists()
+                    : $this->decisions([$reference])->exists())) {
                 throw ValidationException::withMessages(['office'=>'Record changed or already reviewed. Refresh the dashboard.']);
             }
             TerminalRegistry::audit(EmployeeEnrollment::OFFICE_SERIAL,$event,$reference,$actor);
