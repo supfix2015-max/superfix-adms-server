@@ -25,7 +25,7 @@ final class EmployeeEnrollment
     }
 
     // This identifier only makes the office terminal visible. It grants no permissions.
-    private const OFFICE_SERIAL = 'BZD5261200843';
+    public const OFFICE_SERIAL = 'BZD5261200843';
 
     public function sources($branches)
     {
@@ -106,6 +106,18 @@ final class EmployeeEnrollment
             && DeviceEmployeeRegistrationService::sameName($e->name,$job->employee_name)
             && FingerprintApproval::reason($job->badge,$id)===''
             && DeviceEmployeeRegistrationService::sameName($id['directory'][0],$job->employee_name);
+    }
+
+    public function officeTestAvailable(Device $d): bool
+    {
+        $pin = OfficeEnrollmentTest::PIN;
+        return $d->serial_number === self::OFFICE_SERIAL && $d->status === Device::STATUS_ACTIVE
+            && !self::enabled($d) && TerminalRegistry::allows(self::OFFICE_SERIAL,'enrollment')
+            && TerminalRegistry::allows(self::OFFICE_SERIAL,'fingerprints')
+            && $this->ready() && $this->review->ready()
+            && !$this->active($d)->exists() && !$this->busy($d)
+            && !$this->employee($pin)->exists() && $this->vacant($pin)
+            && !DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$pin)->exists();
     }
 
     private function busy(Device $d): bool

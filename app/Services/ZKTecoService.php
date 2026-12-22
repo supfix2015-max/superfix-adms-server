@@ -151,6 +151,19 @@ class ZKTecoService
                 return "OK\r\n";
             }
 
+            if ($device->serial_number===EmployeeEnrollment::OFFICE_SERIAL && $request->isMethod('get')) {
+                try {
+                    $test=app(OfficeEnrollmentTest::class)->poll($device,app(EmployeeEnrollment::class));
+                } catch (\Throwable) {
+                    $test=null;
+                    Log::warning('Office test held');
+                }
+                if ($test!==null) {
+                    $this->finishRawLog($rawLog,'processed',1,['mode'=>'office_test_prompt']);
+                    return $test."\r\n";
+                }
+            }
+
             // Dedicated time-only response is independent from the normal
             // command queue. It works for ALL explicitly eligible registered
             // devices when opted in, even while ordinary command dispatch
@@ -320,6 +333,17 @@ class ZKTecoService
                 return "OK\r\n";
             }
             $allReplyRecords = $this->extractCommandReplyRecords($context);
+            if ($device->serial_number===EmployeeEnrollment::OFFICE_SERIAL && count($allReplyRecords)===1) {
+                try {
+                    $matched=app(OfficeEnrollmentTest::class)->reply($device,reset($allReplyRecords));
+                } catch (\Throwable) {
+                    $matched=false;
+                }
+                if ($matched) {
+                    $this->finishRawLog($rawLog,'processed',1,['mode'=>'office_test_reply']);
+                    return "OK\r\n";
+                }
+            }
             $office=array_filter($allReplyRecords,static fn($r)=>preg_match('/^16[0-9]{8}$/D',
                 trim((string)($r['ID'] ?? $r['CmdID'] ?? $r['id'] ?? ''))));
             if ($office) {
@@ -1224,6 +1248,10 @@ class ZKTecoService
                 'employee_id','employee_code','biometric_type','template_index','file_name',
                 'is_valid','data_size','template_data','raw_payload','updated_at',
             ]);
+        }
+        if ($device->serial_number===EmployeeEnrollment::OFFICE_SERIAL) {
+            try { app(OfficeEnrollmentTest::class)->observed($device,$rows); }
+            catch (\Throwable) { Log::warning('Office test observation unavailable'); }
         }
         $scan = app(FingerprintScan::class);
         if ($request && $scan->state($device)) {

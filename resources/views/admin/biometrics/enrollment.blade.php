@@ -20,11 +20,49 @@
     <a href="{{ route('admin.dashboard') }}#fingerprint-inbox">New fingerprints</a>
     <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>
 </div>
+@if($terminal && $ready && !\App\Services\EmployeeEnrollment::enabled($terminal))
+<section class="card mb-3" id="office-test">
+  <div class="card-body">
+    <h5>Office UA300 · One-time test</h5>
+    <p>{{ $terminal->name }} · {{ $terminal->serial_number }} · TEST 909091 · FID 2 · No overwrite</p>
+    @error('office_test')<div class="alert alert-warning">{{ $message }}</div>@enderror
+    @if($trial)
+      <div role="status" class="alert alert-info">
+        {{ strtoupper($trial['state']) }}
+        @if($trial['code']!==null) · Return {{ $trial['code'] }} @endif
+        @if($trial['upload']) · Matching upload observed @endif
+        @if($trial['state']==='waiting') · Waiting for the next poll (up to 120 seconds) @endif
+        @if($trial['state']==='sent') · Check the scanner. No automatic resend. @endif
+        @if($trial['state']==='reply') · Reply only. Check the scanner. @endif
+        @if($trial['state']==='unconfirmed') · Check the terminal before retrying. @endif
+      </div>
+    @endif
+    @if(($trial['state']??null)==='waiting')
+      <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+        @csrf
+        <input type="hidden" name="confirm" value="1">
+        <button class="btn btn-outline-secondary" name="action" value="office_cancel">Cancel pending test</button>
+      </form>
+    @elseif(!$trial || time()>=$trial['until']+240)
+      <p>Only use an empty, local test account. This opens the scanner prompt without creating an employee.
+        HTTP is unverified. Cancel at the scanner before touching it to avoid uploading a fingerprint over HTTP.</p>
+      <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+        @csrf
+        <label class="d-block mb-2"><input type="checkbox" required name="confirm" value="1">
+          I am at the office scanner and verified that 909091 is a local test user with no fingerprints or access privileges.</label>
+        <button name="action" value="office_test" class="btn btn-primary">Send Office Test</button>
+      </form>
+    @else
+      <small>Manual retry available six minutes after the previous request. Refresh to check.</small>
+    @endif
+  </div>
+</section>
+@endif
 @if(!$ready)
 <div class="alert alert-warning">Setup required. The database administrator must install database/sql/employee_enrollments.sql.</div>
 @endif
 @if(!config('zkteco.enrollment_dispatch') || !config('zkteco.enrollment_serials'))
-<div class="alert alert-warning">Office enrollment is disabled. Configure the enrollment permission and terminal allowlist. General device commands can stay off.</div>
+<div class="alert alert-warning">Employee registration is disabled. Configure the enrollment permission and terminal allowlist. General device commands can stay off.</div>
 @elseif($online->isEmpty())
 <div class="alert alert-info">Waiting for an allowed device to poll over HTTPS with a valid device token or verified branch address. Serial previews cannot start enrollment.</div>
 @endif
@@ -135,6 +173,27 @@
 </div>
 @endsection
 @section('extra_js')
+@if($trial && (in_array($trial['state'],['sent','waiting'],true) || ($trial['state']==='reply' && !$trial['upload'] && time()<$trial['sent']+240)))
+<script>
+(() => {
+  async function refreshTest() {
+    const panel=document.getElementById('office-test');
+    if (!panel) return;
+    try {
+      const res=await fetch(location.href,{cache:'no-store'});
+      if (!res.ok || res.redirected) return;
+      const next=new DOMParser().parseFromString(await res.text(),'text/html').getElementById('office-test');
+      if (!next) return;
+      panel.replaceWith(next);
+      if (/WAITING|SENT|REPLY/.test(next.querySelector('[role="status"]')?.innerText || '') && Date.now()-start<245000)
+        setTimeout(refreshTest,5000);
+    } catch { panel.prepend('Refresh to check test status.'); }
+  }
+  const start=Date.now();
+  setTimeout(refreshTest,5000);
+})();
+</script>
+@endif
 @if($active)
 <script>
 (() => {

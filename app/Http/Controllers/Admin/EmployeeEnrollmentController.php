@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Services\EmployeeEnrollment;
 use App\Services\EnrollmentProtocol;
+use App\Services\OfficeEnrollmentTest;
 use App\Services\FingerprintReviewService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -18,11 +19,23 @@ final class EmployeeEnrollmentController extends Controller
         $ready=$service->ready();
         $branches=$review->targets()->keyBy('id');
         $devices=$service->sources($branches);
+        $terminal=$devices->firstWhere('serial_number',EmployeeEnrollment::OFFICE_SERIAL);
+        $test=app(OfficeEnrollmentTest::class);
         $route='admin.biometrics.enrollment';
         if ($request->isMethod('post')) {
             abort_unless($ready,409);
-            $action=$request->validate(['action'=>'required|in:start,resume,approve','confirm'=>'accepted'])['action'];
+            $action=$request->validate(['action'=>'required|in:start,resume,approve,office_test,office_cancel','confirm'=>'accepted'])['action'];
             try {
+                if ($action==='office_test' || $action==='office_cancel') {
+                    abort_unless($terminal,404);
+                    if ($action==='office_cancel') {
+                        $test->cancel();
+                    } else {
+                        $test->start($terminal,$actor,$service);
+                        logger()->info('Office test requested',['actor'=>$actor,'device_id'=>$terminal->id]);
+                    }
+                    return redirect()->route($route);
+                }
                 if ($action==='approve') {
                     $data=$request->validate(['job'=>'required|integer|min:1','stamp'=>'required|string|size:64']);
                     $count=$service->approve((int)$data['job'],$actor,$data['stamp']);
@@ -56,10 +69,11 @@ final class EmployeeEnrollmentController extends Controller
         if ($job && in_array($state,EnrollmentProtocol::ACTIVE,true)
             && time()-$job->created_epoch>=EnrollmentProtocol::TTL) $state='expired';
         $active=in_array($state,EnrollmentProtocol::ACTIVE,true);
+        $trial=$terminal?$test->status():null;
         $online=$devices->filter(fn($d)=>$service->online($d));
         $targets=$job?$service->destinations($job,$branches):[];
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
-        return response()->view('admin.biometrics.enrollment',compact('ready','branches','devices','recent','job','state','active','online','targets','stamp'))
+        return response()->view('admin.biometrics.enrollment',compact('trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
             ->header('Cache-Control','private, no-store');
     }
 }
