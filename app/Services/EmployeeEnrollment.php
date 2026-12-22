@@ -24,6 +24,22 @@ final class EmployeeEnrollment
         return (bool)$this->db()->selectOne("SELECT OBJECT_ID(N'adms.employee_enrollments',N'U') AS oid")?->oid;
     }
 
+    // This identifier only makes the office terminal visible. It grants no permissions.
+    private const OFFICE_SERIAL = 'BZD5261200843';
+
+    public function sources($branches)
+    {
+        $sources = $branches->keyBy('id');
+        $office = Device::query()->where('serial_number', self::OFFICE_SERIAL)
+            ->whereIn('status', [Device::STATUS_ACTIVE, Device::STATUS_OFFLINE])
+            ->limit(2)->get(['id','name','serial_number','status','last_seen','last_heartbeat']);
+        if ($office->count() === 1 && $office->first()->serial_number === self::OFFICE_SERIAL) {
+            $terminal = $office->first();
+            $sources->put($terminal->id, $terminal);
+        }
+        return $sources;
+    }
+
     public static function enabled(Device $device): bool
     {
         return config('zkteco.enrollment_dispatch',false)
@@ -155,7 +171,7 @@ final class EmployeeEnrollment
             $job=$this->active($d)->lockForUpdate()->first();
             if (!$job) return null;
             if (!in_array($job->state,['queue_user','queue_finger'],true)) return 'OK';
-            if ($this->review->targets()->firstWhere('id',$d->id)?->serial_number!==$job->serial || !$this->matches($job)
+            if ($this->sources($this->review->targets())->get($d->id)?->serial_number!==$job->serial || !$this->matches($job)
                 || !$this->vacant($job->badge,(int)$job->finger) || $this->busy($d)) {
                 $this->save($job->id,['state'=>'held']);
                 return 'OK';

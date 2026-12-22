@@ -16,7 +16,8 @@ final class EmployeeEnrollmentController extends Controller
         abort_unless(strcasecmp($request->getHost(),'at2.superfix.ae')===0,404);
         $actor=(int)$request->user()->getAuthIdentifier();
         $ready=$service->ready();
-        $devices=$review->targets()->keyBy('id');
+        $branches=$review->targets()->keyBy('id');
+        $devices=$service->sources($branches);
         $route='admin.biometrics.enrollment';
         if ($request->isMethod('post')) {
             abort_unless($ready,409);
@@ -56,9 +57,9 @@ final class EmployeeEnrollmentController extends Controller
             && time()-$job->created_epoch>=EnrollmentProtocol::TTL) $state='expired';
         $active=in_array($state,EnrollmentProtocol::ACTIVE,true);
         $online=$devices->filter(fn($d)=>$service->online($d));
-        $targets=$job?$service->destinations($job,$devices):[];
+        $targets=$job?$service->destinations($job,$branches):[];
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
-        return response()->view('admin.biometrics.enrollment',compact('ready','devices','recent','job','state','active','online','targets','stamp'))
+        return response()->view('admin.biometrics.enrollment',compact('ready','branches','devices','recent','job','state','active','online','targets','stamp'))
             ->header('Cache-Control','private, no-store');
     }
 }

@@ -28,6 +28,14 @@
 @elseif($online->isEmpty())
 <div class="alert alert-info">Waiting for an allowed device to poll over HTTPS with a valid device token or verified branch address. Serial previews cannot start enrollment.</div>
 @endif
+@foreach($devices as $source)
+@if(!$branches->has($source->id))
+<div class="alert alert-info">
+    {{ $source->name }} · Last contact (UTC) {{ $source->last_seen?->copy()->utc()->format('Y-m-d H:i:s') ?? 'unknown' }}.
+    Enrollment only. This terminal is outside the branch directory. Automatic distribution from this source is unavailable.
+</div>
+@endif
+@endforeach
 <div class="row g-3">
 <section class="col-lg-5">
 <div class="card p-3">
@@ -44,7 +52,14 @@
             <option value="">Choose a verified terminal</option>
             @foreach($devices as $d)
             <option value="{{ $d->id }}" @disabled(!$online->has($d->id)) @selected(old('device')==$d->id)>
-                {{ $d->name }} · {{ $d->serial_number }} {{ $online->has($d->id)?'':'· unavailable' }}
+                {{ $d->name }} · {{ $d->serial_number }} {{ $branches->has($d->id) ? '' : '· enrollment only' }}
+                @if(!$online->has($d->id))
+                    @if(!config('zkteco.enrollment_dispatch')) · enrollment disabled
+                    @elseif(!in_array($d->serial_number,config('zkteco.enrollment_serials',[]),true)) · not on enrollment list
+                    @elseif($d->status!=='active') · offline
+                    @else · check permissions and verified poll
+                    @endif
+                @endif
             </option>
             @endforeach
         </select>
