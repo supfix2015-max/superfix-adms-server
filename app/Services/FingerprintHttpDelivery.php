@@ -29,6 +29,8 @@ final class FingerprintHttpDelivery
     /** How long a proof may be used, and how long contradicting uploads are awaited before using it. */
     private const PROOF = 600;
     private const SETTLE = 45;
+    /** Milliseconds. A delivery holds the terminal's own row, which every punch of that terminal updates. */
+    private const LOCK_WAIT = 3000;
     private const OPEN = ['pending_user', 'pending_fp', 'sent_user', 'sent_fp'];
 
     private ?array $counts = null;
@@ -125,7 +127,13 @@ final class FingerprintHttpDelivery
             return null;
         }
 
-        return DB::connection('sqlsrv')->transaction(fn () => $this->advance($device), 3);
+        // Without a limit SQL Server waits forever, and attendance from this terminal would wait with it.
+        $db = DB::connection('sqlsrv');
+        $db->unprepared('SET LOCK_TIMEOUT '.self::LOCK_WAIT);
+        $next = $db->transaction(fn () => $this->advance($device), 3);
+        $db->unprepared('SET LOCK_TIMEOUT -1');
+
+        return $next;
     }
 
     private function advance(Device $device): ?string

@@ -56,4 +56,16 @@
     php tests/HttpSimulator/fuzz.php 250 11
     pip install sqlglot && python3 tests/HttpSimulator/check-tsql.py /tmp/tsql.log
 
-تشغّل المحاكاة التطبيق نفسه على `127.0.0.1` ببيانات صناعية. محرك Laravel الخاص بـSQL Server يكتب الأوامر، ثم تُترجم لتعمل على SQLite. لا تحل محل تشغيل على SQL Server أو جهاز حقيقي.
+تشغّل المحاكاة التطبيق نفسه على `127.0.0.1` ببيانات صناعية. محرك Laravel الخاص بـSQL Server يكتب الأوامر، ثم تُترجم لتعمل على SQLite. لا تحل محل جهاز حقيقي.
+
+### على SQL Server حقيقي
+
+تعمل السيناريوهات نفسها على SQL Server مؤقت على الجهاز نفسه، بمخطط قاعدة مبني من migrations وسكربتات هذا المستودع، وبحساب `adms_v2_app` المحدود. جداول `dbo` تقريبية لأن تعريفها غير موجود هنا.
+
+    export ADMS_SIM_SQLSRV=127.0.0.1,14333 ADMS_SIM_SQLSRV_SA_PASSWORD_FILE=/path/to/file
+    export ADMS_SIM_SQLSRV_CONTAINER=<اسم الحاوية>   # لاختبار إعادة تشغيل السيرفر
+    php tests/HttpSimulator/run.php
+    php tests/HttpSimulator/concurrency.php          # التزامن والأقفال والمعاملات وانقطاع الاتصال
+    ADMS_SIM_RCSI=1 php tests/HttpSimulator/concurrency.php
+
+ترفض الأداة أي عنوان غير الجهاز المحلي، وأي قاعدة `Att2000_V4` لم تنشئها هي. لا تشغّلها على سيرفر الإنتاج.

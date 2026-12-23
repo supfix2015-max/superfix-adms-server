@@ -39,7 +39,7 @@ for ($r = 1; $r <= $runs; $r++) {
     [$dst->users, $dst->prints, $dst->writes, $dst->held, $dst->faults] = [$users, $prints, [], [], []];
     [$dst->push, $dst->batch, $dst->hiddenUsers, $dst->after] = [$pick(['ok', 'ok', 'ok', 'ok', 'ack_only', 'corrupt', 'reject']), mt_rand(1, 6), mt_rand(0, 9) ? 0 : 1, null];
     $f->pass(F::DST, 90000);
-    $f->db->update("UPDATE adms.employee_biometrics SET device_id=0 WHERE device_id=? AND employee_code<'990801'", [$f->id[F::DST]]);
+    $f->db->delete("DELETE FROM adms.employee_biometrics WHERE device_id=? AND employee_code<'990801'", [$f->id[F::DST]]);
     $n = $f->approve($pin, $fid, (bool) mt_rand(0, 3));
     $want = $f->t[F::SRC]->prints["$pin:$fid"];
     // What is really on the terminal; the server is not told.

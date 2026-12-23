@@ -75,6 +75,10 @@ final class SimConnection extends SqlServerConnection
             file_put_contents($log, json_encode([$this->getName(), $query, count($bindings)])."\n", FILE_APPEND | LOCK_EX);
         }
 
+        if (str_starts_with($query, 'SET LOCK_TIMEOUT ')) {
+            return true; // SQLite has no row locks; concurrency.php tests this
+        }
+
         return parent::run(self::translate($query), $bindings, $callback);
     }
 

@@ -20,7 +20,7 @@ final class Fixture
     public const OTHER = 'SIMOTH0000001';
     public const OFFICE = EmployeeEnrollment::OFFICE_SERIAL;
     public Harness $h;
-    public SimConnection $db;
+    public \Illuminate\Database\Connection $db;
     /** @var array<string,int> */
     public array $id;
     /** @var array<string,SimTerminal> */
@@ -77,7 +77,7 @@ final class Fixture
     public function job(?int $n = null): object
     {
         return $n ? $this->db->selectOne('SELECT * FROM adms.fingerprint_sync_reviews WHERE id=?', [$n])
-            : $this->db->selectOne('SELECT * FROM adms.fingerprint_sync_reviews ORDER BY id DESC LIMIT 1');
+            : $this->db->selectOne('SELECT TOP 1 * FROM adms.fingerprint_sync_reviews ORDER BY id DESC');
     }
 
     /** Lets time pass for one terminal: every stored moment moves back by the same amount. */
@@ -155,7 +155,7 @@ final class Fixture
 
     public function probeFailure(string $serial): ?string
     {
-        $r = $this->db->selectOne("SELECT event_name,detail FROM adms.device_registry_events WHERE serial=? AND event_name LIKE 'fp_http_probe%' ORDER BY id DESC LIMIT 1", [$serial]);
+        $r = $this->db->selectOne("SELECT TOP 1 event_name,detail FROM adms.device_registry_events WHERE serial=? AND event_name LIKE 'fp_http_probe%' ORDER BY id DESC", [$serial]);
 
         return $r?->event_name === FingerprintHttpProbe::FAIL ? json_decode($r->detail, true)['reason'] : null;
     }

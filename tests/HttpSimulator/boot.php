@@ -1,6 +1,6 @@
 <?php
 
-// Boots the real application against throw-away SQLite files. Shared by the
+// Boots the real application against throw-away data. Shared by the
 // HTTP router and the runner. Refuses to start without the simulator marker.
 
 use Illuminate\Support\Facades\DB;
@@ -26,7 +26,10 @@ $_ENV['LARAVEL_STORAGE_PATH'] = $_SERVER['LARAVEL_STORAGE_PATH'] = $simDir.'/sto
 
 require_once __DIR__.'/../../vendor/autoload.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
-$app->booting(static function () use ($simDir): void {
+$app->booting(static function () use ($simDir, $simEnv): void {
+    if (isset($simEnv['ADMS_SQLSRV_USERNAME'])) {
+        return; // A disposable real SQL Server (SqlServer.php): Laravel's own driver, unmodified.
+    }
     DB::extend('sqlsrv', static fn ($config, $name) => SimConnection::open($simDir, $name));
     DB::extend('legacy_sqlsrv', static fn ($config, $name) => SimConnection::open($simDir, $name));
     DB::extend('legacy_sqlsrv_writer', static fn () => throw new RuntimeException('Directory writes are disabled in the simulator.'));

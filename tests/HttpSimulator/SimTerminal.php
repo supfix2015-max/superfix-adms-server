@@ -64,6 +64,22 @@ final class SimTerminal
         return http_build_query(['SN' => $this->serial] + ($this->token !== '' ? ['token' => $this->token] : []) + $extra);
     }
 
+    /** The next heartbeat as a request that a test can send several times at once. */
+    public function pollRequest(): array
+    {
+        return ['GET', '/iclock/getrequest?'.$this->query(['INFO' => $this->info()]), '', $this->ip];
+    }
+
+    public function ackRequest(int|string $id, int $code = 0): array
+    {
+        return ['POST', '/iclock/devicecmd?'.$this->query(), "ID=$id&Return=$code&CMD=DATA\n", $this->ip];
+    }
+
+    public function uploadRequest(string $body, string $table = 'OPERLOG'): array
+    {
+        return ['POST', '/iclock/cdata?'.$this->query(['table' => $table] + ($table === 'ATTLOG' ? ['Stamp' => '9999'] : ['OpStamp' => '9999'])), $body, $this->ip];
+    }
+
     public function handshake(): array
     {
         return $this->http('GET', '/iclock/cdata?'.$this->query(['options' => 'all', 'pushver' => $this->version, 'language' => '69']));
@@ -113,11 +129,18 @@ final class SimTerminal
         if ($r['status'] !== 200) {
             throw new \RuntimeException("Poll refused with {$r['status']}: ".substr(trim(strip_tags($r['body'])), 0, 80));
         }
-        if (! preg_match('/^C:(\d+):(.+)$/s', rtrim($r['body'], "\r\n"), $m)) {
+
+        return $this->receive($r['body']);
+    }
+
+    /** Runs the command in a heartbeat response. */
+    public function receive(string $body): ?string
+    {
+        if (! preg_match('/^C:(\d+):(.+)$/s', rtrim($body, "\r\n"), $m)) {
             return null;
         }
         $fault = array_shift($this->faults) ?? '';
-        $this->wire[] = ($fault ? "[$fault] " : '').rtrim($r['body'], "\r\n");
+        $this->wire[] = ($fault ? "[$fault] " : '').rtrim($body, "\r\n");
         if ($fault === 'lose_command') {
             return $m[2];
         }
@@ -159,8 +182,8 @@ final class SimTerminal
         }
     }
 
-    /** @return array{int,list<array{string,string}>} */
-    private function execute(string $command): array
+    /** @return array{int,list<array{string,string}>} reply code and uploads, not yet sent */
+    public function execute(string $command): array
     {
         [$verb, $rest] = preg_match('/^((?:DATA (?:UPDATE|QUERY) \w+)|ENROLL_FP|SET OPTIONS)\s*(.*)$/s', $command, $m) ? [$m[1], $m[2]] : [$command, ''];
         $f = [];

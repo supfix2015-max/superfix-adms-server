@@ -11,10 +11,7 @@ use App\Services\FingerprintReviewService;
 use Tests\HttpSimulator\Harness;
 use Tests\HttpSimulator\SimTerminal;
 
-require __DIR__.'/../../vendor/autoload.php';
-foreach (['SimConnection', 'SimTerminal', 'Harness'] as $c) {
-    require_once __DIR__."/$c.php";
-}
+require __DIR__.'/load.php';
 
 $h = new Harness;
 $h->provision();
@@ -43,12 +40,12 @@ $bio = EmployeeBiometric::query()->where('employee_code', '990001')->first();
 $hash = strtoupper(hash('sha256', $bio->template_data));
 $service = app(FingerprintReviewService::class);
 $h->check($service->decide($bio->id, $hash, 'approve', [$dst->id], false, 1) === 1, 'approval stored one delivery');
-$job = fn () => $db->selectOne('SELECT * FROM adms.fingerprint_sync_reviews ORDER BY id DESC LIMIT 1');
+$job = fn () => $db->selectOne('SELECT TOP 1 * FROM adms.fingerprint_sync_reviews ORDER BY id DESC');
 for ($i = 0; $i < 5; $i++) {
     $target->poll();
 }
 $h->check($target->wire === [] && $job()->state === 'pending_fp', 'OBSERVED: 5 polls, no command sent, job still pending_fp');
-$modes = $db->select("SELECT parsed_data FROM adms.raw_logs WHERE endpoint='/iclock/getrequest' AND device_id=? ORDER BY id DESC LIMIT 1", [$dst->id]);
+$modes = $db->select("SELECT TOP 1 parsed_data FROM adms.raw_logs WHERE endpoint='/iclock/getrequest' AND device_id=? ORDER BY id DESC", [$dst->id]);
 echo '        last poll log: '.$modes[0]->parsed_data."\n";
 
 echo "B. Same job, same HTTP, but the poll carries the device token\n";

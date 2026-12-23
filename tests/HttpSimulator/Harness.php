@@ -2,6 +2,7 @@
 
 namespace Tests\HttpSimulator;
 
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 
 /** Disposable databases, server process and assertions for run.php. Synthetic data only. */
@@ -39,7 +40,7 @@ final class Harness
     public function start(array $env): void
     {
         $this->halt();
-        file_put_contents($this->dir.'/env.json', json_encode($env + [
+        file_put_contents($this->dir.'/env.json', json_encode($env + SqlServer::env() + [
             'APP_KEY' => 'base64:'.base64_encode(str_repeat('k', 32)),
             'ADMS_PILOT_ENABLED' => 'true', 'ADMS_ALLOW_HISTORICAL_DEVICES' => 'true', 'ADMS_PILOT_SERIALS' => 'BZD5261200843',
             'ADMS_INSTANCE_ROLE' => 'dual', 'ZKTECO_REQUIRE_TOKEN' => 'false', 'ZKTECO_COMMAND_REQUIRE_TOKEN' => 'true',
@@ -50,7 +51,7 @@ final class Harness
         fclose($probe);
         $this->server = proc_open([PHP_BINARY, '-d', 'opcache.enable_cli=1', '-S', '127.0.0.1:'.$this->port, __DIR__.'/router.php'],
             [['file', '/dev/null', 'r'], ['file', $this->dir.'/server.log', 'a'], ['file', $this->dir.'/server.log', 'a']],
-            $pipes, null, ['ADMS_SIM_DIR' => $this->dir, 'PHP_CLI_SERVER_WORKERS' => '4', 'PATH' => getenv('PATH')]);
+            $pipes, null, ['ADMS_SIM_DIR' => $this->dir, 'PHP_CLI_SERVER_WORKERS' => getenv('ADMS_SIM_WORKERS') ?: '4', 'PATH' => getenv('PATH')]);
         for ($i = 0; $i < 60; $i++) {
             usleep(100000);
             if ($s = @fsockopen('127.0.0.1', $this->port)) {
@@ -83,6 +84,11 @@ final class Harness
 
     public function provision(): void
     {
+        if (SqlServer::on()) {
+            SqlServer::provision($this);
+
+            return;
+        }
         (new \PDO('sqlite:'.$this->dir.'/dbo.sqlite'))->exec('CREATE TABLE Device(Id INTEGER PRIMARY KEY, DeviceSerialNumber TEXT, DeviceName TEXT);
             CREATE TABLE Employee(Id INTEGER PRIMARY KEY, BadgeNumber TEXT, NAME TEXT);
             CREATE TABLE Attendance(Id INTEGER PRIMARY KEY, BadgeNumber TEXT)');
@@ -125,9 +131,10 @@ final class Harness
         ");
     }
 
-    public function db(): SimConnection
+    /** Looks at the data from outside the application: administrator on SQL Server, a second handle on SQLite. */
+    public function db(): Connection
     {
-        return SimConnection::open($this->dir, 'inspect');
+        return SqlServer::on() ? SqlServer::admin() : SimConnection::open($this->dir, 'inspect');
     }
 
     public function check(bool $ok, string $label): void
