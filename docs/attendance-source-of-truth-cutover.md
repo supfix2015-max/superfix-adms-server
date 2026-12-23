@@ -50,7 +50,7 @@ This branch includes `php artisan adms:attendance-promote` and the AT2 worker op
 - Default DRY RUN; `--apply` only when `LEGACY_SQLSRV_ATTENDANCE_PROMOTER_ENABLED=true`, `LEGACY_SQLSRV_ATTENDANCE_WRITE_ENABLED=true`, a restricted original SQL writer login exists, and `LEGACY_SQLSRV_ATTENDANCE_TIMEZONE=Asia/Dubai`.
 - Scans staged rows in ID order (250 per minute when enabled in the existing AT2 worker), excludes five old/office serials, verifies the 18 branch roster and original registered serials.
 - Skips any row not eligible for safe INSERT: missing badge, invalid status/verification, future stamp, Hili pre-clock-fix history, or a conflicting status on the same badge/serial/time. Original writer uses SQL transaction+app lock to deduplicate.
-- Saves progress in the Laravel **file cache** after each scanned record; container/cache replacement can cause a harmless **rescan** because original insertion is idempotent. A durable SQL-backed cursor/audit ledger is recommended before large-scale expansion.
+- Saves its position in SQL Server once `docs/sql/adms-attendance-checkpoint.sql` has been run; see [attendance-checkpoint.md](attendance-checkpoint.md). Without those tables it uses the container's **file cache**, which every redeploy empties, so all staged rows are read again before new punches reach `dbo.Attendance`.
 - Does not update/delete original `dbo.Attendance`, mutate `adms.attendance_logs`, or automatically approve exceptions.
 
 **After a verified backup and code review**, check dry-run (no flags required):
