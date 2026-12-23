@@ -1,0 +1,13 @@
+$badge = "BADGE"; $apply = false;
+$ids = App\Models\AttendanceLog::where("employee_code", $badge)->orderBy("id")->pluck("id");
+$sum = [];
+foreach ($ids as $id) {
+    $code = Artisan::call("adms:attendance-promote", ["--from-id" => $id - 1, "--limit" => 1] + ($apply ? ["--apply" => true] : []));
+    $out = Artisan::output();
+    if ($code !== 0) { echo "STOPPED at row $id: $out"; break; }
+    foreach (["inserted", "already_present", "candidate", "review", "excluded"] as $k) {
+        preg_match("/^$k: (\d+)/m", $out, $m);
+        $sum[$k] = ($sum[$k] ?? 0) + (int) $m[1];
+    }
+}
+echo json_encode(["badge" => $badge, "apply" => $apply, "punches" => count($ids)] + $sum);

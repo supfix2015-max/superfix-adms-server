@@ -9,14 +9,14 @@
 // --feed: seconds during which reception keeps writing in the volume suite. With few rows and a long feed
 //         the promoter works right behind open transactions; with many rows it measures volume.
 //
-// Suites: rules restart gaps retry overlap crash server reseed fallback deleted volume
+// Suites: rules restart gaps retry overlap crash server reseed fallback deleted testuser latejoiner volume
 
 use Tests\AttendanceCheckpoint\Lab;
 
 require __DIR__.'/Lab.php';
 
 $options = getopt('', ['rows:', 'feed:', 'rcsi'], $at);
-$suites = array_slice($argv, $at) ?: ['rules', 'restart', 'gaps', 'retry', 'overlap', 'crash', 'server', 'reseed', 'fallback', 'deleted', 'volume'];
+$suites = array_slice($argv, $at) ?: ['rules', 'restart', 'gaps', 'retry', 'overlap', 'crash', 'server', 'reseed', 'fallback', 'deleted', 'testuser', 'latejoiner', 'volume'];
 $rows = (int) ($options['rows'] ?? 120000);
 $feed = (int) ($options['feed'] ?? 120);
 $rcsi = isset($options['rcsi']);
@@ -361,6 +361,146 @@ $run['deleted'] = function () use ($lab, $catchUp, $old, $has, $rcsi) {
             $o->promote();
         }
         $lab->check('for comparison, a redeploy of the previous version puts it back', $has($id));
+    }
+};
+
+$run['testuser'] = function () use ($lab, $catchUp, $app, $items, $punch, $stat, $rcsi) {
+    $lab->provision($rcsi);
+    $lab->stage(1000);
+    $c = $lab->container();
+    $db = $app();
+    $id = $punch($db, '505050', 1, '2026-12-20', 'office');
+    $inDbo = fn (): int => (int) $lab->one("SELECT COUNT(*) FROM dbo.Attendance WHERE BadgeNumber='505050'");
+    // As it stands in production today: not excluded, only unknown.
+    for ($i = 0; $i < 5; $i++) {
+        $c->artisan(['adms:attendance-promote', '--apply', '--limit=1000'], ['LEGACY_SQLSRV_ATTENDANCE_EXCLUDED_BADGES' => 'none']);
+    }
+    $lab->check('without the exclusion the test user waits in the list like any unknown badge', $items("first_id=$id AND kind='retry'") === 1);
+    $lab->sql("INSERT dbo.Employee(BadgeNumber, NAME) VALUES('505050', 'Terminal test'); UPDATE adms.attendance_checkpoint_items SET next_at=SYSUTCDATETIME()");
+    $c->promote();
+    $later = $punch($db, '505050', 2, '2026-12-20', 'office');
+    $c->promote();
+    $lab->check('with it nothing is promoted, even though the badge was added to dbo.Employee', $inDbo() === 0 && $items("first_id IN ($id, $later)") === 0);
+    $lab->check('its rows in adms are untouched', (int) $lab->one("SELECT COUNT(*) FROM adms.attendance_logs WHERE employee_code='505050' AND deleted_at IS NULL") === 2);
+    [, $out] = $c->artisan(['tinker', '--execute='.<<<'PHP'
+        config(["legacy_attendance.attendance_write_all_registered" => true]);
+        $row = fn ($badge, $s) => ["employee_code" => $badge, "log_time" => Carbon\CarbonImmutable::parse("2026-12-20 05:00:00")->addSeconds($s), "raw_payload" => ["Status" => "0", "Verify" => "1"], "log_type" => "checkin", "verify_type" => "fingerprint"];
+        $device = App\Models\Device::where("serial_number", "LABBRANCH3")->first();
+        echo "mixed:", app(App\Services\LegacyAttendanceWriter::class)->persist($device, collect([$row("505050", 1), $row("90001", 2)])), ";alone:", app(App\Services\LegacyAttendanceWriter::class)->persist($device, collect([$row("505050", 3)])), ";";
+        PHP]);
+    $lab->check('a direct upload that contains it writes the other punch only', str_contains($out, 'mixed:1;alone:0;') && $inDbo() === 0, trim($out));
+    $lab->sql("INSERT dbo.Attendance(BadgeNumber, VerifyTime, DeviceSerialNumber, VerifyType, Status) VALUES('505050', '2026-12-21 08:00', 'LABBRANCH3', 'FingerPrint', 'Check-In'), ('90001', '2026-12-21 08:00', 'LABBRANCH3', 'FingerPrint', 'Check-In')");
+    $c->artisan(['adms:zenhr-outbox', '--apply', '--limit=1000']);
+    $lab->check('even a row typed into dbo by hand is not collected for ZenHR', (int) $lab->one("SELECT COUNT(*) FROM adms.zenhr_attendance_outbox WHERE badge_number='505050'") === 0
+        && (int) $lab->one("SELECT COUNT(*) FROM adms.zenhr_attendance_outbox WHERE badge_number='90001' AND punched_at_local='2026-12-21 08:00'") === 1);
+};
+
+/** The ZenHR sender with a stand-in for ZenHR: every request is answered in this process and recorded. */
+$zenhr = <<<'PHP'
+    app()->bind(App\Services\ZenHrOAuthService::class, fn () => new class { public function getUsableAccessToken() { return "x"; } });
+    config(["zenhr.attendance_post_enabled" => true]);
+    $known = %s; $sent = [];
+    Http::preventStrayRequests();
+    Http::fake(function ($request) use ($known, &$sent) {
+        if ($request->method() === "GET") return Http::response(["data" => $known, "pagination" => ["total_entries" => count($known), "total_pages" => 1]]);
+        foreach ($request["attendance_details"] as $d) $sent[] = $d["employee_id"]." ".$d["request_time"]." ".$d["request_type"];
+        return Http::response([], 202);
+    });
+    $sender = app(App\Services\ZenHrLegacyAttendanceSender::class);
+    $posts = 0; $unmatched = 0;
+    while (true) { $plan = $sender->preview(15); $unmatched = $plan["no_employee_mapping"]; if ($plan["selected"] === []) break; if (! $sender->send($plan["selected"])["accepted"]) { break; } $posts++; }
+    echo "RESULT".json_encode(["posts" => $posts, "unmatched" => $unmatched, "sent" => $sent])."END";
+    PHP;
+
+$run['latejoiner'] = function () use ($lab, $app, $rcsi, $old, $zenhr, $catchUp, $items) {
+    // A badge that has been punching for weeks before it is added to dbo.Employee, on the version in production.
+    foreach (array_filter(['previous version' => $old, 'this version' => $lab->root]) as $label => $root) {
+        $isOld = $root === $old;
+        $lab->provision($rcsi, ! $isOld);
+        $lab->stage(3000);
+        $db = $app();
+        $dev = (int) $lab->one("SELECT id FROM adms.devices WHERE serial_number='LABBRANCH3'");
+        // 72 punches spread over other people's rows: out on the first day, in on the last, both on 35 days between.
+        $n = 0;
+        $put = function (string $local, int $type, string $badge) use ($db, $dev, $lab, &$n) {
+            $id = $db->query("SET NOCOUNT ON; INSERT adms.attendance_logs(device_id, employee_code, log_type, punch_state, verify_type, log_time, payload_hash, raw_payload, status, source, created_at, updated_at)
+                VALUES($dev, '$badge', '".($type ? 'checkout' : 'checkin')."', 'x', 'fingerprint', DATEADD(hour, -4, '$local'), '".bin2hex(random_bytes(32))."', '{\"Status\":\"$type\",\"Verify\":\"1\"}', 'processed', 'adms', SYSUTCDATETIME(), SYSUTCDATETIME());
+                SELECT CAST(SCOPE_IDENTITY() AS bigint)")->fetchColumn();
+            $lab->sql("INSERT lab.expected VALUES($id, '".($badge === '36459' ? 'unknown' : 'ok')."')");
+            $n += $badge === '36459' ? 1 : 0;
+        };
+        $wanted = [];
+        for ($d = 0; $d < 37; $d++) {
+            $day = date('Y-m-d', strtotime("2026-11-15 +$d days"));
+            foreach ([['14:0'.($d % 6).':1'.($d % 10), 0], ['23:0'.($d % 6).':2'.($d % 10), 1]] as [$time, $type]) {
+                if (($d === 0 && $type === 0) || ($d === 36 && $type === 1)) {
+                    continue;
+                }
+                $put("$day $time", $type, '36459');
+                $wanted[] = "$day $time $type";
+                $put("$day $time", $type, (string) (90000 + $d));
+            }
+        }
+        $c = $lab->container($root);
+        for ($i = 0; $i < 6; $i++) {
+            $c->artisan(['adms:attendance-promote', '--apply', '--limit=1000']);
+        }
+        // Everything so far belongs to the past of this test: collect only what follows.
+        $lab->sql('UPDATE adms.zenhr_attendance_cursors SET last_dbo_id=(SELECT MAX(Id) FROM dbo.Attendance)');
+        $others = fn () => $lab->one("SELECT CONCAT(COUNT(*), '/', CHECKSUM_AGG(CHECKSUM(Id, BadgeNumber, VerifyTime, DeviceSerialNumber, VerifyType, Status, InsertDate))) FROM dbo.Attendance WHERE BadgeNumber<>'36459'");
+        $mine = fn (): array => array_column($lab->db->query("SELECT CONCAT(CONVERT(varchar(19), VerifyTime, 120), ' ', CASE Status WHEN 'Check-In' THEN 0 WHEN 'Check-Out' THEN 1 ELSE 9 END) FROM dbo.Attendance WHERE BadgeNumber='36459' ORDER BY VerifyTime")->fetchAll(), 0);
+        $before = $others();
+        $lab->check("$label: 72 punches, none in dbo while the badge is unknown", $n === 72 && $mine() === []);
+        // Someone deleted a punch of another person by hand. Only the approved badge may be touched.
+        $lab->sql("DELETE TOP (1) FROM dbo.Attendance WHERE BadgeNumber='90005'");
+        $before = $others();
+        $writer = $lab->pdo('adms_attendance_writer');
+        $r = $writer->query("SET NOCOUNT ON; EXEC adms.register_device_employee @badge=N'36459', @name=N'Synthetic Person', @serial=N'LABBRANCH3'")->fetch();
+        $again = $writer->query("SET NOCOUNT ON; EXEC adms.register_device_employee @badge=N'36459', @name=N'Synthetic Person', @serial=N'LABBRANCH3'")->fetch();
+        $lab->check("$label: registration adds the badge once", $r[0] === 'registered' && $again[0] === 'existing' && (int) $lab->one("SELECT COUNT(*) FROM dbo.Employee WHERE BadgeNumber='36459'") === 1);
+        if ($isOld) {
+            $c->artisan(['adms:attendance-promote', '--apply', '--limit=1000']);
+            $lab->check("$label: the old punches do not follow by themselves", $mine() === []);
+            $code = str_replace('"BADGE"', '"36459"', (string) file_get_contents(__DIR__.'/promote-badge.txt'));
+            [, $dry] = $c->artisan(['tinker', '--execute='.$code]);
+            $lab->check("$label: trial run finds 72 and writes nothing", str_contains($dry, '"candidate":72') && $mine() === [], trim($dry));
+            $code = str_replace('$apply = false', '$apply = true', $code);
+            [, $out] = $c->artisan(['tinker', '--execute='.$code]);
+            [, $second] = $c->artisan(['tinker', '--execute='.$code]);
+            $lab->check("$label: the run writes 72, a second run writes none", str_contains($out, '"inserted":72') && str_contains($second, '"inserted":0,"already_present":72'), trim($second));
+        } else {
+            $lab->sql('UPDATE adms.attendance_checkpoint_items SET next_at=SYSUTCDATETIME()');
+            $c->promote();
+            $lab->check("$label: they follow by themselves", count($mine()) === 72 && $items("reason='unknown_employee' AND first_id>3000") === 0);
+        }
+        $lab->check("$label: times and in/out are the originals", $mine() === $wanted);
+        $lab->check("$label: no row of anyone else changed", $others() === $before);
+        $box = ['ZENHR_OUTBOX_CUTOFF_LOCAL' => '2026-11-12 00:00:00'];
+        $c->artisan(['adms:zenhr-outbox', '--apply', '--limit=1000'], $box);
+        $c->artisan(['adms:zenhr-outbox', '--apply', '--limit=1000'], $box);
+        $ask = function (string $known) use ($c, $zenhr): array {
+            [, $out] = $c->artisan(['tinker', '--execute='.sprintf($zenhr, $known)]);
+
+            return preg_match('/RESULT(.*)END/s', $out, $m) ? json_decode($m[1], true) : ['error' => substr($out, 0, 400)];
+        };
+        $none = $ask('[["id" => 5, "employment_number" => "11111"]]');
+        $lab->check("$label: if ZenHR does not know the number, nothing is sent and all 72 wait", ($none['posts'] ?? -1) === 0 && $none['unmatched'] === 72, $none);
+        $two = $ask('[["id" => 5, "employment_number" => "36459"], ["id" => 6, "employment_number" => "36459"]]');
+        $lab->check("$label: if two people have the number, nothing is sent", ($two['posts'] ?? -1) === 0);
+        $sent = $ask('[["id" => 5, "employment_number" => "36459"]]');
+        $lab->check("$label: ZenHR receives each punch once, in 5 batches, with its time and type", ($sent['posts'] ?? -1) === 5 && $sent['sent'] === array_map(fn ($w) => "5 $w", $wanted), $sent['error'] ?? null);
+        $more = $ask('[["id" => 5, "employment_number" => "36459"]]');
+        $lab->check("$label: asking again sends nothing", ($more['posts'] ?? -1) === 0 && $more['sent'] === []);
+        if ($isOld) {
+            $lab->script('docs/sql/adms-attendance-checkpoint.sql');
+            $c = $lab->container();
+            $catchUp($c);
+            for ($i = 0; $i < 3; $i++) {
+                $c->artisan(['adms:zenhr-outbox', '--apply', '--limit=1000'], $box);
+            }
+            $more = $ask('[["id" => 5, "employment_number" => "36459"]]');
+            $lab->check('installing this version afterwards repeats nothing, in dbo or in ZenHR', $mine() === $wanted && $lab->compare()['duplicate'] === 0 && ($more['posts'] ?? -1) === 0);
+        }
     }
 };
 

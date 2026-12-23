@@ -20,7 +20,11 @@ in the same transaction as the new position:
 | `held` | Contradicts an existing punch, or has an unknown status, method or badge | Kept for a person to decide |
 
 Not listed, because the answer never changes: punches before 2026-11-03, Hili punches before its clock was corrected,
-and terminals outside the 18 branches.
+terminals outside the 18 branches, and test users.
+
+Test users are the badges in `LEGACY_SQLSRV_ATTENDANCE_EXCLUDED_BADGES` (default `505050`). Their punches stay in
+`adms.attendance_logs`. They never reach `dbo.Attendance` or the ZenHR outbox, even if the badge is added to
+`dbo.Employee`.
 
 ## Order of writes
 

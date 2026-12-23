@@ -36,6 +36,16 @@ class LegacyAttendanceWriter
             throw new RuntimeException('Dedicated legacy SQL Server write credentials are missing.');
         }
 
+        // Test users stay in adms only. Without this, one of their punches would also hold up
+        // the rest of an upload, because their badge is not in the original directory.
+        if ($records->isNotEmpty()) {
+            $records = $records->reject(static fn ($record): bool => is_array($record)
+                && self::isExcludedBadge((string) ($record['employee_code'] ?? '')))->values();
+            if ($records->isEmpty()) {
+                return 0;
+            }
+        }
+
         // A new punch must belong to an existing ORIGINAL SQL Server employee.
         // Do not create orphan employee codes from UA300's staging-only users.
         $badges = $records->pluck('employee_code')->map(
@@ -144,6 +154,10 @@ class LegacyAttendanceWriter
         return $inserted;
     }
 
+    public static function isExcludedBadge(string $badge): bool
+    {
+        return in_array(trim($badge), config('legacy_attendance.attendance_excluded_badges', []), true);
+    }
 
     /**
      * Read-only device gate for the ingestion path.

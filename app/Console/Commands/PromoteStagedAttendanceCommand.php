@@ -263,6 +263,9 @@ final class PromoteStagedAttendanceCommand extends Command
             return ['excluded'];
         }
         [$serial, $local, $badge] = $this->identity($row, $device);
+        if (LegacyAttendanceWriter::isExcludedBadge($badge)) {
+            return ['excluded'];
+        }
 
         // Clock history that must never reach the original table.
         if ($local < self::START || ($serial === 'CEG9223661162' && $local < '2026-11-12 17:10:00')) {

@@ -316,6 +316,10 @@ final class ZenHrAttendanceOutbox
         int &$review,
         int &$proposed
     ): void {
+        if (LegacyAttendanceWriter::isExcludedBadge((string) $item['badge_number'])) {
+            return; // A test user of a terminal is never collected for ZenHR.
+        }
+
         // An employee's identical timestamp is ONE punch even if two
         // different terminals or different ZKTeco In/Out states reported it.
         $identity = ZenHrPunchIdentity::key(

@@ -90,7 +90,7 @@ final class Lab
         $this->sql('CREATE DATABASE ['.self::DB.'];
             ALTER DATABASE ['.self::DB.'] SET RECOVERY SIMPLE;
             ALTER DATABASE ['.self::DB.'] SET READ_COMMITTED_SNAPSHOT '.($rcsi ? 'ON' : 'OFF').' WITH ROLLBACK IMMEDIATE', $master);
-        foreach (['adms_v2_setup', 'adms_v2_app', 'lab_reader', 'lab_writer'] as $l) {
+        foreach (['adms_v2_setup', 'adms_v2_app', 'lab_reader', 'adms_attendance_writer'] as $l) {
             $this->login[$l] = 'L4b-'.bin2hex(random_bytes(12));
             $this->sql("IF SUSER_ID('$l') IS NOT NULL DROP LOGIN [$l]; CREATE LOGIN [$l] WITH PASSWORD='{$this->login[$l]}', CHECK_POLICY=OFF, DEFAULT_DATABASE=[".self::DB.']', $master);
         }
@@ -101,11 +101,11 @@ GO
 CREATE TABLE dbo.Device(Id int IDENTITY PRIMARY KEY, DeviceSerialNumber nvarchar(50) NOT NULL, DeviceAliasName nvarchar(50) NULL, DeviceName nvarchar(50) NULL);
 CREATE TABLE dbo.Employee(Id int IDENTITY PRIMARY KEY, BadgeNumber nvarchar(24) NOT NULL, NAME nvarchar(40) NULL);
 CREATE TABLE dbo.Attendance(Id int IDENTITY PRIMARY KEY, BadgeNumber nvarchar(24) NOT NULL, VerifyTime datetime NOT NULL, DeviceSerialNumber nvarchar(50) NULL,
-    VerifyType nvarchar(20) NULL, Status nvarchar(20) NULL, InsertDate datetime NULL, Remark nvarchar(50) NULL);
+    VerifyType nvarchar(20) NULL, StatusId int NULL, Status nvarchar(20) NULL, InsertDate datetime NULL, Remark nvarchar(50) NULL);
 CREATE INDEX IX_lab_attendance ON dbo.Attendance(BadgeNumber, VerifyTime);
 GO
 CREATE USER lab_reader FOR LOGIN lab_reader; GRANT SELECT ON SCHEMA::dbo TO lab_reader;
-CREATE USER lab_writer FOR LOGIN lab_writer; GRANT SELECT ON SCHEMA::dbo TO lab_writer; GRANT INSERT ON dbo.Attendance TO lab_writer;
+CREATE USER adms_attendance_writer FOR LOGIN adms_attendance_writer; GRANT SELECT ON SCHEMA::dbo TO adms_attendance_writer; GRANT INSERT ON dbo.Attendance TO adms_attendance_writer; GRANT INSERT ON dbo.Employee TO adms_attendance_writer;
 ");
         $this->script('database/sql/setup_att2000_adms_schema.sql');
         [$code, $out] = $this->container()->artisan(['migrate', '--force'], ['ADMS_SQLSRV_USERNAME' => 'adms_v2_setup', 'ADMS_SQLSRV_PASSWORD' => $this->login['adms_v2_setup']]);
@@ -114,6 +114,7 @@ CREATE USER lab_writer FOR LOGIN lab_writer; GRANT SELECT ON SCHEMA::dbo TO lab_
         }
         $this->script('docs/sql/adms-devices-requires-license.sql');
         $this->script('docs/sql/adms-zenhr-attendance-outbox.sql');
+        $this->script('docs/sql/adms-device-employee-registration.sql');
         if ($checkpoint) {
             $this->script('docs/sql/adms-attendance-checkpoint.sql');
         }
@@ -206,10 +207,10 @@ CREATE TABLE lab.expected(staged_id bigint PRIMARY KEY, cls varchar(16) NOT NULL
             'APP_URL' => 'https://at2.superfix.ae', 'LOG_CHANNEL' => 'single', 'DB_CONNECTION' => 'sqlsrv', 'CACHE_DRIVER' => 'file', 'QUEUE_CONNECTION' => 'sync', 'SESSION_DRIVER' => 'array',
             'ADMS_INSTANCE_ROLE' => 'dual', 'ADMS_SQLSRV_SCHEMA' => 'adms', 'ADMS_SQLSRV_USERNAME' => 'adms_v2_app', 'ADMS_SQLSRV_PASSWORD' => $this->login['adms_v2_app'],
             'LEGACY_SQLSRV_USERNAME' => 'lab_reader', 'LEGACY_SQLSRV_PASSWORD' => $this->login['lab_reader'],
-            'LEGACY_SQLSRV_WRITE_USERNAME' => 'lab_writer', 'LEGACY_SQLSRV_WRITE_PASSWORD' => $this->login['lab_writer'], 'LEGACY_SQLSRV_WRITE_TRUST_SERVER_CERTIFICATE' => 'true',
+            'LEGACY_SQLSRV_WRITE_USERNAME' => 'adms_attendance_writer', 'LEGACY_SQLSRV_WRITE_PASSWORD' => $this->login['adms_attendance_writer'], 'LEGACY_SQLSRV_WRITE_TRUST_SERVER_CERTIFICATE' => 'true',
             'LEGACY_SQLSRV_ATTENDANCE_WRITE_ENABLED' => 'true', 'LEGACY_SQLSRV_ATTENDANCE_PROMOTER_ENABLED' => 'true', 'LEGACY_SQLSRV_ATTENDANCE_TIMEZONE' => 'Asia/Dubai',
             // Collects into the local outbox table only. Sending stays off and no address is configured.
-            'ZENHR_ENABLED' => 'true', 'ZENHR_OUTBOX_CUTOFF_LOCAL' => '2026-12-20 00:00:00', 'ZENHR_ATTENDANCE_AUTO_SEND' => 'false', 'ZENHR_ATTENDANCE_POST_ENABLED' => 'false'];
+            'ZENHR_ENABLED' => 'true', 'ZENHR_ATTENDANCE_BRANCH_ID' => '17787', 'ZENHR_ATTENDANCE_TRANSACTION_ID' => '1', 'ZENHR_OUTBOX_CUTOFF_LOCAL' => '2026-12-20 00:00:00', 'ZENHR_ATTENDANCE_AUTO_SEND' => 'false', 'ZENHR_ATTENDANCE_POST_ENABLED' => 'false'];
         foreach ($server as $k => $v) {
             $env['ADMS_SQLSRV_'.$k] = $env['LEGACY_SQLSRV_'.$k] = $v;
         }
