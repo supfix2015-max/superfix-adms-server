@@ -3,20 +3,21 @@
 namespace App\Console\Commands;
 
 use App\Models\Device;
+use App\Services\FingerprintHttpChannel;
 use App\Services\FingerprintHttpDelivery;
+use App\Services\FingerprintHttpProbe;
 use App\Services\FingerprintReviewService;
 use App\Services\TerminalRegistry;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /** Operator view of plain-HTTP fingerprint delivery. Never prints templates, hashes, tokens or employee names. */
 final class FingerprintHttpDeliveryCommand extends Command
 {
-    protected $signature = 'adms:fp-http {action : explain, office-test or retry}
-        {--serial= : Terminal serial (explain)} {--biometric= : Office TEST biometric id} {--pin= : Unused TEST number}
-        {--job= : Ledger job id (retry)} {--actor= : Your admin user id} {--confirm : Required for office-test and retry}';
+    protected $signature = 'adms:fp-http {action : explain, probe, office-test or retry}
+        {--serial= : Terminal serial (explain)} {--biometric= : Stored fingerprint id (probe: any slot known on that terminal; office-test: the TEST finger)} {--pin= : Unused TEST number}
+        {--job= : Ledger job id (retry)} {--actor= : Your admin user id} {--confirm : Required for everything except explain}';
 
     protected $description = 'Explain, test or retry approved fingerprint delivery over plain HTTP';
 
@@ -25,6 +26,7 @@ final class FingerprintHttpDeliveryCommand extends Command
         try {
             return match ($this->argument('action')) {
                 'explain' => $this->explain(),
+                'probe' => $this->confirmed(fn () => [app(FingerprintHttpProbe::class)->start((int) $this->option('biometric'), (int) $this->option('actor')), $this->info('Read check queued. It sends read commands only.')]),
                 'office-test' => $this->confirmed(fn () => $this->info('Queued job '.$http->queueOffice((int) $this->option('biometric'), (string) $this->option('pin'), (int) $this->option('actor')))),
                 'retry' => $this->confirmed(fn () => [$http->retry((int) $this->option('job'), (int) $this->option('actor')), $this->info('Queued again; the slot is read first.')]),
                 default => $this->fail('Unknown action.'),
@@ -58,10 +60,14 @@ final class FingerprintHttpDeliveryCommand extends Command
             return self::FAILURE;
         }
         $row = TerminalRegistry::row($serial);
-        $poll = Cache::store('file')->get(FingerprintHttpDelivery::noteKey($device));
+        $poll = FingerprintHttpChannel::lastNote($device);
+        $running = FingerprintHttpProbe::state($device);
+        $probe = FingerprintHttpProbe::result($serial);
         $since = FingerprintHttpDelivery::notBefore();
         $this->table(['Condition', 'Value'], [
-            ['Enabled and serial listed', FingerprintHttpDelivery::listed($serial) ? 'yes' : 'NO'],
+            ['Mode', FingerprintHttpChannel::mode()],
+            ['Serial listed', FingerprintHttpChannel::listed($serial) ? 'yes' : 'NO'],
+            ['Read check', $running ? 'running: '.$running['step'] : ($probe ? "passed: read {$probe['read']}, {$probe['users']} users, empty slot returns {$probe['empty']}" : 'NOT PASSED')],
             ['Not-before time (UTC)', $since ? gmdate('Y-m-d H:i:s', $since) : 'MISSING'],
             ['Registry state', $row->state ?? 'NO RECORD'],
             ['Delivery / fingerprint rights', TerminalRegistry::allows($serial, 'sync_out') && TerminalRegistry::allows($serial, 'fingerprints') ? 'yes' : 'NO'],

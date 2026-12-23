@@ -67,16 +67,13 @@ return [
     'fingerprint_review_serial_only_serials' => array_values(array_filter(array_map('trim', explode(',', (string) env('ZKTECO_FINGERPRINT_REVIEW_SERIAL_ONLY_SERIALS', ''))))),
     'fingerprint_review_dispatch' => filter_var(env('ZKTECO_FINGERPRINT_REVIEW_DISPATCH', false), FILTER_VALIDATE_BOOLEAN),
     'fingerprint_review_trusted_sources' => $fingerprintTrustedSources,
-    // Plain-HTTP delivery with slot read-back (App\Services\FingerprintHttpDelivery). OFF by default.
+    // Plain-HTTP fingerprint path (App\Services\FingerprintHttpChannel): off, probe (read-only) or deliver.
     // Exact serials only. NOT_BEFORE is UTC "YYYY-MM-DD HH:MM:SS"; without it nothing is delivered,
-    // so switching this on can never release approvals that were already waiting.
-    'fingerprint_http_delivery' => filter_var(env('ZKTECO_FINGERPRINT_HTTP_DELIVERY', false), FILTER_VALIDATE_BOOLEAN),
+    // so switching to deliver can never release approvals that were already waiting.
+    'fingerprint_http_mode' => (string) env('ZKTECO_FINGERPRINT_HTTP_MODE', 'off'),
     'fingerprint_http_serials' => array_values(array_filter(array_map('trim', explode(',', (string) env('ZKTECO_FINGERPRINT_HTTP_SERIALS', ''))))),
     'fingerprint_http_not_before' => (string) env('ZKTECO_FINGERPRINT_HTTP_NOT_BEFORE', ''),
     'fingerprint_http_ip_stable_minutes' => (int) env('ZKTECO_FINGERPRINT_HTTP_IP_STABLE_MINUTES', 10),
-    // Return codes this fleet uses for "slot is empty". Fill in only after the office calibration.
-    'fingerprint_http_empty_codes' => array_values(array_map('intval', array_filter(array_map('trim',
-        explode(',', (string) env('ZKTECO_FINGERPRINT_HTTP_EMPTY_CODES', ''))), static fn ($v) => preg_match('/^-\d{1,6}$/D', $v) === 1))),
     // Registry telemetry only. Never use these addresses to authorize commands.
     'registry_proxies' => array_values(array_filter(array_map('trim',explode(',',(string)env('ZKTECO_REGISTRY_PROXIES',''))),
         static fn ($ip)=>filter_var($ip,FILTER_VALIDATE_IP)!==false)),

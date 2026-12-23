@@ -40,6 +40,17 @@ class ZKTecoService
             $viewOnly = $preview->capture($request,$previewDevice,$context,$this->payloadParser);
             if ($viewOnly !== null) return $viewOnly;
         }
+        // User lists requested by the HTTP fingerprint path are counted here and go no further:
+        // no names or passwords in the raw log, no employee import, no registration requests.
+        if ($request->isMethod('POST') && FingerprintHttpChannel::listed((string)$context['serial_number'])) {
+            $captureDevice = $this->resolveDevice($request,$context);
+            try { $captured = app(FingerprintHttpDelivery::class)->capture($request,$captureDevice,$context); }
+            catch (\Throwable $e) {
+                $captured = null;
+                Log::warning('HTTP fingerprint user list held',['device_id'=>$captureDevice->id,'exception'=>get_class($e)]);
+            }
+            if ($captured !== null) return "OK:$captured\r\n";
+        }
         $rawLog = $this->createRawLog(null, $context);
 
         try {
@@ -254,7 +265,7 @@ class ZKTecoService
 
             // Opt-in, per-serial delivery for terminals limited to plain HTTP. Skipped unless
             // the serial is listed; previews, scans and verified delivery above keep priority.
-            if (FingerprintHttpDelivery::listed((string)$device->serial_number)) {
+            if (FingerprintHttpChannel::listed((string)$device->serial_number)) {
                 try {
                     $http=app(FingerprintHttpDelivery::class)->poll($request,$device);
                 } catch (\Throwable $e) {
@@ -389,7 +400,7 @@ class ZKTecoService
                     return "OK\r\n";
                 }
             }
-            if ($allReplyRecords && FingerprintHttpDelivery::listed((string)$device->serial_number)) {
+            if ($allReplyRecords && FingerprintHttpChannel::listed((string)$device->serial_number)) {
                 $http=app(FingerprintHttpDelivery::class);
                 $allReplyRecords = array_values(array_filter($allReplyRecords,
                     static fn (array $record): bool => $http->acknowledge($request,$device,$record)===null));
@@ -1296,7 +1307,7 @@ class ZKTecoService
                 Log::warning('Enrollment upload requires review',['device_id'=>$device->id]);
             }
         }
-        if ($request && FingerprintHttpDelivery::listed((string)$device->serial_number)) {
+        if ($request && FingerprintHttpChannel::listed((string)$device->serial_number)) {
             // The upload is already stored; a verification problem must not make the terminal resend it.
             try { app(FingerprintHttpDelivery::class)->observe($request,$device,$rows); }
             catch (\Throwable $e) { Log::warning('HTTP fingerprint verification held',['device_id'=>$device->id,'exception'=>get_class($e)]); }

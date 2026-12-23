@@ -315,18 +315,6 @@ final class FingerprintReviewService
         return $id > self::WIRE_BASE && $id < self::WIRE_END ? $id : null;
     }
 
-    /** [job id, is template] for a ledger reply, or null. */
-    public static function ledgerJob(array $record): ?array
-    {
-        $wire = self::wireId($record);
-        return $wire === null ? null : [intdiv($wire - self::WIRE_BASE,2), ($wire - self::WIRE_BASE) % 2 === 1];
-    }
-
-    public static function ledgerId(int $job, bool $template): int
-    {
-        return self::WIRE_BASE + 2*$job + (int)$template;
-    }
-
     private function setState(int $id, string $state, ?string $result = null, bool $sent = false): void
     {
         $this->rows()->where('id',$id)->update([
@@ -389,14 +377,14 @@ final class FingerprintReviewService
         },3);
     }
 
-    public function next(Device $device, ?string $mode=null, bool $secure=false, ?int $http=null): ?array
+    public function next(Device $device, ?string $mode=null, bool $secure=false, ?int $http=null, ?\Closure $send=null): ?array
     {
         if ($device->serial_number===OfficeDelivery::HILI) OfficeDelivery::notePoll($device,$mode,$secure);
         // A serial-only poll can request an isolated preview, never take delivery.
         // $http is one job id, passed only by FingerprintHttpDelivery after its own channel checks.
         if (($http===null && !FingerprintScan::trusted($mode)) || !$this->ready() || !$this->registered($device)) return null;
         if (!TerminalRegistry::allows($device->serial_number,'sync_out')) return null;
-        return $this->db()->transaction(function () use ($device,$secure,$http) {
+        return $this->db()->transaction(function () use ($device,$secure,$http,$send) {
             // Serialize polls for one target; do not duplicate an in-flight command.
             $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
             if (! $locked || $locked->serial_number !== $device->serial_number) return null;
@@ -486,7 +474,7 @@ final class FingerprintReviewService
                 $this->setState($job->id,'stale','employee_name_changed');
                 return null;
             }
-            if ($http!==null) return app(FingerprintHttpDelivery::class)->step($job,$row,$source,$device);
+            if ($http!==null) return ['payload'=>$send ? $send($job,$row,$source,$device) : null];
             $isUser = $job->state === 'pending_user';
             $wire = self::WIRE_BASE + 2*(int)$job->id + ($isUser ? 0 : 1);
             if ($isUser) {

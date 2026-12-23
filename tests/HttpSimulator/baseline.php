@@ -34,7 +34,7 @@ $h->reload();
 $source = new SimTerminal('SIMSRC0000001', $h->port, '203.0.113.10');
 $target = new SimTerminal('SIMDST0000001', $h->port, '203.0.113.20');
 $source->prints['990001:6'] = Harness::template(1);
-$target->users['990001'] = 'Synthetic One';
+$target->user('990001', 'Synthetic One');
 
 echo "A. Tokenless HTTP terminal, dispatch ON, serial allow-listed, job approved\n";
 $h->check($source->handshake()['status'] === 200, 'handshake accepted over HTTP');
@@ -72,7 +72,7 @@ $source->upload('990001', 8);
 $bio = EmployeeBiometric::query()->where('employee_code', '990001')->where('template_index', '8')->first();
 $hash = strtoupper(hash('sha256', $bio->template_data));
 $service->decide($bio->id, $hash, 'approve', [$dst->id], false, 1);
-$target->push = 'silent';
+$target->faults = ['lose_ack'];
 $target->poll();
 $db->update('UPDATE adms.fingerprint_sync_reviews SET sent_at=? WHERE id=?', [gmdate('Y-m-d H:i:s', time() - 400), $job()->id]);
 $target->push = 'ok';

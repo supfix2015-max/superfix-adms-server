@@ -1,51 +1,59 @@
-# تسليم البصمات عبر HTTP مع قراءة تأكيدية
+# تسليم البصمات عبر HTTP
 
 مسار اختياري للأجهزة التي لا تدعم HTTPS ولا ترسل token. **معطّل افتراضيًا**، ولا يحتاج أي تغيير في قاعدة البيانات.
-الكود: `app/Services/FingerprintHttpDelivery.php`
 
-## مسار المهمة
+| الملف في `app/Services` | الدور |
+| --- | --- |
+| `FingerprintHttpChannel.php` | من يُسمح له، وترقيم الأوامر لكل مهمة ومحاولة ومرحلة |
+| `TerminalRoster.php` | إثبات وجود رقم على الجهاز أو غيابه |
+| `FingerprintHttpProbe.php` | فحص القراءة. لا يحتوي أي أمر كتابة |
+| `FingerprintHttpDelivery.php` | التسليم |
 
-1. قراءة الخانة من الجهاز `DATA QUERY FINGERTMP PIN/FID`. إذا كانت مشغولة بقالب آخر تتوقف المهمة بحالة `conflict` ولا يُكتب شيء.
-2. إنشاء المستخدم `DATA UPDATE USERINFO` فقط إذا طُلب ذلك عند الاعتماد.
-3. إرسال القالب `DATA UPDATE FINGERTMP` مرة واحدة.
-4. قراءة الخانة مجددًا ومقارنة المحتوى.
+## القواعد
 
-الحالة `done` لا تُسجَّل إلا بعد تطابق القراءة الأخيرة. رد `Return=0` وحده لا يكفي.
+1. غياب الرد ليس دليلًا على شيء. ينتهي بحالة `failed` أو `unknown`، ولا ينتهي بكتابة.
+2. غياب المستخدم يثبت فقط إذا أبلغ الجهاز عن N مستخدم قبل القراءة وبعدها، ووصل N رقمًا مختلفًا بالضبط.
+3. `USERINFO` يُرسل فقط لرقم ثبت غيابه. المستخدم الموجود لا يُرسل له أي أمر حساب، فلا يتغير اسمه أو صلاحيته.
+4. خانة مستخدم موجود تحتاج قراءة كاملة للبصمات يطلبها المشغّل، ويجب أن يطابق عددها العدد الذي يبلغ عنه الجهاز.
+5. يُعاد التحقق من الأعداد وعنوان المصدر في الاتصال نفسه الذي يحمل أمر الكتابة.
+6. الحالة `done` تعني أن الجهاز أعاد القالب نفسه، وليس مجرد `Return=0`.
 
 ## الإعدادات
 
 | المتغير | المعنى |
 | --- | --- |
-| `ZKTECO_FINGERPRINT_HTTP_DELIVERY` | `true` للتشغيل. الافتراضي `false` |
+| `ZKTECO_FINGERPRINT_HTTP_MODE` | `off` (الافتراضي) أو `probe` للقراءة فقط أو `deliver` |
 | `ZKTECO_FINGERPRINT_HTTP_SERIALS` | أرقام تسلسلية محددة مفصولة بفواصل، دون wildcard |
 | `ZKTECO_FINGERPRINT_HTTP_NOT_BEFORE` | وقت UTC بصيغة `YYYY-MM-DD HH:MM:SS`. الاعتمادات الأقدم منه لا تُرسل |
-| `ZKTECO_FINGERPRINT_HTTP_IP_STABLE_MINUTES` | مدة ثبات عنوان المصدر قبل الإرسال. الافتراضي 10 |
-| `ZKTECO_FINGERPRINT_HTTP_EMPTY_CODES` | أكواد «الخانة فارغة» لأجهزتكم، مثل `-1`. تُضبط بعد المعايرة فقط |
-
-يعتمد فحص العنوان على `ZKTECO_REGISTRY_PROXIES` الحالي. إذا كان للجهاز عنوان ثابت فاستخدم `ZKTECO_FINGERPRINT_TRUSTED_SOURCES`.
+| `ZKTECO_FINGERPRINT_HTTP_IP_STABLE_MINUTES` | مدة ثبات عنوان المصدر. الافتراضي 10 |
 
 ## الأوامر
 
     php artisan adms:fp-http explain --serial=SERIAL
+    php artisan adms:fp-http probe --biometric=ID --actor=ADMIN_ID --confirm
     php artisan adms:fp-http office-test --biometric=ID --pin=909093 --actor=ADMIN_ID --confirm
     php artisan adms:fp-http retry --job=ID --actor=ADMIN_ID --confirm
 
-`explain` للقراءة فقط ويعرض سبب رفض آخر اتصال. `retry` يبدأ دائمًا بقراءة الخانة، والحد الأقصى 3 محاولات.
+التسليم مقفل لكل جهاز حتى ينجح فحص القراءة عليه. النتيجة صالحة 30 يومًا، وتُلغى إذا تغيّر إصدار البرنامج الثابت.
 
 ## حدود معروفة
 
-* الرقم التسلسلي وعنوان IP ليسا مصادقة، وHTTP غير مشفّر: من يستطيع قراءة المسار الشبكي يستطيع قراءة القالب.
-* التطابق يثبت أن الجهاز أعاد القالب نفسه. المطابقة الفعلية تحتاج إصبعًا حقيقيًا على الجهاز.
-* إذا لم يدعم الجهاز استعلام الخانة، لا يُرسل إليه شيء.
+* الرقم التسلسلي والعنوان وقائمة المستخدمين ليست مصادقة، وHTTP غير مشفّر.
+* الجهاز الذي لا يرسل الحقل `INFO` مع أعداده لا يمكن التسليم إليه.
+* القراءة الكاملة للبصمات تنقل كل قوالب الجهاز عبر HTTP، لذلك لا تبدأ تلقائيًا أبدًا.
+* لا يكشف العدّ إضافة مستخدم وحذف آخر معًا بين الإثبات والكتابة. نافذة ذلك 10 دقائق كحد أقصى.
+* المطابقة الفعلية تحتاج إصبعًا حقيقيًا على الجهاز.
 
 ## التراجع
 
-اضبط `ZKTECO_FINGERPRINT_HTTP_DELIVERY=false` وأعد النشر. المهام غير المكتملة تبقى في السجل ولا يلتقطها المسار القديم.
+اضبط `ZKTECO_FINGERPRINT_HTTP_MODE=off` وأعد النشر. المهام غير المكتملة تبقى في السجل ولا يلتقطها المسار القديم.
 
-## المحاكاة
+## الاختبارات
 
     composer install
-    php tests/HttpSimulator/baseline.php   # السلوك الحالي
-    php tests/HttpSimulator/run.php        # المسار الجديد
+    php tests/HttpSimulator/baseline.php
+    ADMS_SIM_TSQL=/tmp/tsql.log php tests/HttpSimulator/run.php
+    php tests/HttpSimulator/fuzz.php 250 11
+    pip install sqlglot && python3 tests/HttpSimulator/check-tsql.py /tmp/tsql.log
 
-تشغّل المحاكاة التطبيق نفسه على `127.0.0.1` ببيانات صناعية وSQLite مؤقتة. لا تحل محل اختبار على SQL Server أو جهاز حقيقي.
+تشغّل المحاكاة التطبيق نفسه على `127.0.0.1` ببيانات صناعية. محرك Laravel الخاص بـSQL Server يكتب الأوامر، ثم تُترجم لتعمل على SQLite. لا تحل محل تشغيل على SQL Server أو جهاز حقيقي.

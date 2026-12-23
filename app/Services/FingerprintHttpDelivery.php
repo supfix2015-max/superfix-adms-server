@@ -6,50 +6,44 @@ use App\Models\Device;
 use App\Models\Employee;
 use App\Models\EmployeeBiometric;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
  * Approved fingerprint delivery for terminals that only speak plain HTTP and
- * cannot send a token. OFF by default and limited to explicitly listed serials.
+ * cannot send a token. OFF by default, limited to listed serials, and locked
+ * until FingerprintHttpProbe has passed on that terminal.
  *
- * A job is never "done" because of an acknowledgement. Each one runs:
- *   read slot (must be empty) -> [user] -> template -> read slot back -> compare
+ *   user list proven complete -> slot read shows no template -> [new user] -> template -> read back -> compare
  *
- * Serial, source IP and command IDs are plausibility controls, NOT
- * authentication or encryption: whoever can read the HTTP path can read the template.
+ * Rules that hold for every job:
+ *  - a missing answer is never evidence. It ends in unknown or failed, not in a write;
+ *  - USERINFO is sent only for a number proven absent, so no existing name or privilege can change;
+ *  - "done" means the terminal returned the same template, never just Return=0.
  */
 final class FingerprintHttpDelivery
 {
-    /** Query IDs. 12xxxxxxxx stays with the ledger, 14-16xxxxxxxx with previews, scans and enrollment. */
-    private const QUERY_BASE = 1300000000;
-    private const QUERY_END = 1400000000;
-    private const QUERIES = ['cal' => 0, 'pre' => 1, 'rb' => 2];
-    private const TAG = '/^http:([a-z]+)(\+?):([1-9]):([uf]):([no])(?::([A-Za-z0-9_-]{1,40}))?$/D';
+    private const TAG = '/^http:([a-z]+)(\+?):([1-3]):([ufx]):([no])(?::([A-Za-z0-9_-]{1,40}))?$/D';
     public const MAX_ATTEMPTS = 3;
     private const TIMEOUT = 300;
-    /** Time left for an upload that arrives after the query was acknowledged. */
-    private const GRACE = 45;
+    /** How long a proof may be used, and how long contradicting uploads are awaited before using it. */
+    private const PROOF = 600;
+    private const SETTLE = 45;
+    private const OPEN = ['pending_user', 'pending_fp', 'sent_user', 'sent_fp'];
 
-    public function __construct(private FingerprintReviewService $review) {}
+    private ?array $counts = null;
+    private ?string $ip = null;
 
-    private function db()
-    {
-        return DB::connection('sqlsrv');
-    }
+    public function __construct(
+        private FingerprintReviewService $review,
+        private FingerprintHttpChannel $channel,
+        private FingerprintHttpProbe $probe,
+        private TerminalRoster $roster,
+    ) {}
 
     private function rows()
     {
-        return $this->db()->table(FingerprintReviewService::TABLE);
-    }
-
-    // ---- Channel -----------------------------------------------------------
-
-    public static function listed(string $serial): bool
-    {
-        return config('zkteco.fingerprint_http_delivery', false) === true && $serial !== ''
-            && in_array($serial, config('zkteco.fingerprint_http_serials', []), true);
+        return DB::connection('sqlsrv')->table(FingerprintReviewService::TABLE);
     }
 
     /** Only approvals recorded after this moment are eligible; older pending jobs are never released by the switch. */
@@ -64,88 +58,7 @@ final class FingerprintHttpDelivery
         return $time !== false && $time <= time() ? $time : null;
     }
 
-    public function sourceIp(Request $request): ?string
-    {
-        $ip = FingerprintReviewService::verifiedSourceIp((string) $request->server('REMOTE_ADDR'),
-            (string) $request->header('X-Forwarded-For', ''), config('zkteco.registry_proxies', []));
-
-        // A private address here is the reverse proxy: every terminal would look identical.
-        return $ip && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) ? $ip : null;
-    }
-
-    /** Fixed reason code when this request may not carry a delivery; null when it may. */
-    public function denial(Request $request, Device $device): ?string
-    {
-        $serial = (string) $device->serial_number;
-        if (! self::listed($serial)) {
-            return 'serial_not_listed';
-        }
-        if (self::notBefore() === null) {
-            return 'not_before_missing';
-        }
-        $query = $request->query();
-        $sent = $query['SN'] ?? $query['sn'] ?? null;
-        if (strcasecmp($request->getHost(), (string) config('adms_instance.device_host')) !== 0
-            || ! in_array(trim($request->path(), '/'), ['iclock/getrequest', 'iclock/devicecmd', 'iclock/cdata'], true)) {
-            return 'unexpected_endpoint';
-        }
-        if (! is_string($sent) || ! hash_equals($serial, $sent)
-            || (isset($query['SN'], $query['sn']) && $query['SN'] !== $query['sn'])) {
-            return 'serial_mismatch';
-        }
-        $row = TerminalRegistry::row($serial);
-        if (! $row) {
-            return 'registry_record_missing';
-        }
-        if (! TerminalPolicy::allows($row, 'sync_out') || ! TerminalPolicy::allows($row, 'fingerprints')) {
-            return 'registry_permission_off';
-        }
-
-        return $this->ipDenial($serial, $row, $this->sourceIp($request));
-    }
-
-    private function ipDenial(string $serial, object $row, ?string $ip): ?string
-    {
-        if ($ip === null) {
-            return 'source_ip_unresolved';
-        }
-        $bound = config('zkteco.fingerprint_review_trusted_sources', []);
-        if (array_key_exists($serial, $bound)) {
-            return hash_equals((string) $bound[$serial], $ip) ? null : 'source_ip_mismatch';
-        }
-        // No fixed address: require one address to have been stable, with no second
-        // client recently using the same serial from somewhere else.
-        if (! hash_equals((string) $row->last_ip, $ip)) {
-            return 'source_ip_changed';
-        }
-        if ((int) $row->overlap_at > time() - 86400) {
-            return 'serial_seen_from_two_addresses';
-        }
-        $minutes = max(1, (int) config('zkteco.fingerprint_http_ip_stable_minutes', 10));
-        $recent = $this->db()->table(TerminalRegistry::EVENTS)->where('serial', $serial)
-            ->whereIn('event_name', ['first_contact', 'ip_change', 'rapid_ip_change', 'forwarded_ip_baseline'])
-            ->where('recorded_at', '>', gmdate('Y-m-d H:i:s', time() - 60 * $minutes))->exists();
-
-        return $recent ? 'source_ip_not_yet_stable' : null;
-    }
-
-    private function allowed(Request $request, Device $device): bool
-    {
-        $reason = $this->denial($request, $device);
-        if ($request->is('iclock/getrequest')) {
-            // Every poll leaves the reason it was refused, so a held job is never silent.
-            Cache::store('file')->put(self::noteKey($device), ['at' => time(), 'reason' => $reason], 86400);
-        }
-
-        return $reason === null;
-    }
-
-    public static function noteKey(Device $device): string
-    {
-        return 'fp-http-poll:'.$device->id;
-    }
-
-    // ---- Job tags ----------------------------------------------------------
+    // ---- Job tags: phase, waiting for data after the reply (+), attempt, user (u new, x already there, f not approved), kind
 
     public static function tag(?string $value): ?array
     {
@@ -153,89 +66,106 @@ final class FingerprintHttpDelivery
             return null;
         }
 
-        return ['phase' => $m[1], 'acked' => $m[2] === '+', 'attempt' => (int) $m[3], 'user' => $m[4] === 'u', 'kind' => $m[5], 'note' => $m[6] ?? null];
+        return ['phase' => $m[1], 'acked' => $m[2] === '+', 'attempt' => (int) $m[3], 'user' => $m[4], 'kind' => $m[5], 'note' => $m[6] ?? null];
     }
 
     public static function pack(array $t): string
     {
-        return "http:{$t['phase']}".(! empty($t['acked']) ? '+' : '').":{$t['attempt']}:".($t['user'] ? 'u' : 'f').":{$t['kind']}"
-            .(! empty($t['note']) ? ':'.$t['note'] : '');
+        $note = isset($t['note']) ? substr((string) preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $t['note']), 0, 40) : '';
+
+        return "http:{$t['phase']}".(! empty($t['acked']) ? '+' : '').":{$t['attempt']}:{$t['user']}:{$t['kind']}".($note !== '' ? ':'.$note : '');
     }
 
-    public static function queryId(int $job, string $phase): int
+    private function save(object $job, string $state, array $change, bool $sent = false): void
     {
-        if ($job < 1 || $job >= 33000000) {
-            throw new \InvalidArgumentException('Job outside the query ID range.');
-        }
-
-        return self::QUERY_BASE + 3 * $job + self::QUERIES[$phase];
-    }
-
-    private function save(object $job, string $state, array $tag, bool $sent = false): void
-    {
-        $values = ['state' => $state, 'last_result' => self::pack($tag), 'updated_at' => now('UTC')];
-        if ($sent) {
-            $values['sent_at'] = now('UTC');
-        }
+        $tag = $change + ['acked' => false, 'note' => null] + self::tag($job->last_result);
+        $now = now('UTC');
+        $values = ['state' => $state, 'last_result' => self::pack($tag), 'updated_at' => $now] + ($sent ? ['sent_at' => $now] : []);
         $this->rows()->where('id', $job->id)->update($values);
-        $job->updated_at = $values['updated_at']->format('Y-m-d H:i:s');
         $job->state = $state;
-        $job->last_result = self::pack($tag);
-        if (in_array($state, ['done', 'already_present', 'failed', 'unknown', 'conflict', 'stale'], true)) {
-            TerminalRegistry::audit($job->target_serial, 'fp_http_'.$state, "job {$job->id} ".self::pack($tag));
+        $job->last_result = $values['last_result'];
+        $job->updated_at = $now->format('Y-m-d H:i:s');
+        if (! in_array($state, self::OPEN, true)) {
+            TerminalRegistry::audit($job->target_serial, 'fp_http_'.$state, "job {$job->id} {$values['last_result']}");
         }
+    }
+
+    private static function owner(object $job): string
+    {
+        return 'job:'.$job->id.':'.self::tag($job->last_result)['attempt'];
     }
 
     // ---- Poll --------------------------------------------------------------
 
-    /** Returns the next command, 'OK' to hold the terminal, or null when there is nothing to do here. */
+    /** Next command, 'OK' to hold the terminal, or null when there is nothing to do here. */
     public function poll(Request $request, Device $device): ?string
     {
-        if (! self::listed((string) $device->serial_number) || ! $this->allowed($request, $device) || ! $this->review->ready()) {
+        $serial = (string) $device->serial_number;
+        if (! FingerprintHttpChannel::listed($serial)) {
             return null;
         }
-        $roster = app(DeviceRosterPreviewService::class)->state((string) $device->serial_number);
-        if (FingerprintScan::windowOpen(app(FingerprintScan::class)->state($device)) || ($roster && $roster['status'] !== 'closed')) {
+        // Reading and writing never overlap: a running check has the terminal to itself.
+        if (FingerprintHttpProbe::state($device)) {
+            return $this->probe->poll($request, $device);
+        }
+        if (FingerprintHttpChannel::mode() !== 'deliver' || ! $this->review->ready()) {
+            return null;
+        }
+        $this->counts = FingerprintHttpChannel::counts($request);
+        $this->ip = FingerprintHttpChannel::sourceIp($request);
+        $roster = app(DeviceRosterPreviewService::class)->state($serial);
+        $reason = $this->channel->denial($request, $device) ?? match (true) {
+            self::notBefore() === null => 'not_before_missing',
+            FingerprintHttpProbe::result($serial, $this->counts['version'] ?? null) === null => 'read_check_required',
+            FingerprintScan::windowOpen(app(FingerprintScan::class)->state($device)) || ($roster && $roster['status'] !== 'closed') => 'other_read_in_progress',
+            default => null,
+        };
+        FingerprintHttpChannel::note($device, $reason);
+        if ($reason !== null) {
             return null;
         }
 
-        return $this->db()->transaction(function () use ($device) {
-            $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
-            if (! $locked || $locked->serial_number !== $device->serial_number || $locked->status !== Device::STATUS_ACTIVE) {
-                return null;
-            }
-            $queue = fn () => $this->rows()->where('target_device_id', $device->id)->where('target_serial', $device->serial_number);
-            $queue()->whereIn('state', ['sent_user', 'sent_fp'])
-                ->where(fn ($q) => $q->whereNull('last_result')->orWhere('last_result', 'not like', 'http:%'))
-                ->where('sent_at', '<', now('UTC')->subMinutes(5))
-                ->update(['state' => 'unknown', 'last_result' => 'ack_timeout_no_retry', 'updated_at' => now('UTC')]);
-            $job = $queue()->whereIn('state', ['sent_user', 'sent_fp'])->orderBy('id')->lockForUpdate()->first();
-            if ($job && $this->waiting($job)) {
-                return 'OK';
-            }
-            $job = $this->pending($queue);
-            if (! $job) {
-                return null;
-            }
-            $tag = self::tag($job->last_result);
-            if ($tag['phase'] === 'verify') {
-                return $this->query($job, 'rb', $job->employee_code);
-            }
-            if ($tag['kind'] === 'o') {
-                return $this->office($locked, $job);
-            }
-            $next = $this->review->next($locked, null, false, (int) $job->id);
-            if ($next === null) {
-                // A failed ledger check writes its own reason; keep it together with the attempt count.
-                $now = $this->rows()->where('id', $job->id)->first();
-                if (! self::tag($now->last_result)) {
-                    $this->save($now, $now->state, ['phase' => 'blocked',
-                        'note' => substr((string) preg_replace('/[^A-Za-z0-9_-]/', '_', $now->last_result ?: $now->state), 0, 40)] + $tag);
-                }
-            }
+        return DB::connection('sqlsrv')->transaction(fn () => $this->advance($device), 3);
+    }
 
-            return $next['payload'] ?? null;
-        }, 3);
+    private function advance(Device $device): ?string
+    {
+        $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
+        if (! $locked || $locked->serial_number !== $device->serial_number || $locked->status !== Device::STATUS_ACTIVE) {
+            return null;
+        }
+        $queue = fn () => $this->rows()->where('target_device_id', $device->id)->where('target_serial', $device->serial_number);
+        $queue()->whereIn('state', ['sent_user', 'sent_fp'])
+            ->where(fn ($q) => $q->whereNull('last_result')->orWhere('last_result', 'not like', 'http:%'))
+            ->where('sent_at', '<', now('UTC')->subMinutes(5))
+            ->update(['state' => 'unknown', 'last_result' => 'ack_timeout_no_retry', 'updated_at' => now('UTC')]);
+        $job = $queue()->whereIn('state', ['sent_user', 'sent_fp'])->orderBy('id')->lockForUpdate()->first();
+        if ($job && $this->waiting($locked, $job)) {
+            return 'OK';
+        }
+        $job = $this->pending($queue);
+        if (! $job) {
+            return null;
+        }
+        $tag = self::tag($job->last_result);
+        if ($tag['phase'] === 'verify') {
+            return $this->send($job, 'rb', "DATA QUERY FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}");
+        }
+        if ($tag['kind'] === 'o') {
+            return $this->office($locked, $job);
+        }
+        $next = $this->review->next($locked, null, false, (int) $job->id, $this->command(...));
+        if ($next === null) {
+            // A failed ledger check writes its own reason; keep it together with the attempt.
+            $now = $this->rows()->where('id', $job->id)->first();
+            if (! self::tag($now->last_result)) {
+                $note = $now->last_result ?: $now->state;
+                $now->last_result = self::pack($tag);
+                $this->save($now, $now->state, ['phase' => 'blocked', 'note' => $note]);
+            }
+        }
+
+        return $next['payload'] ?? null;
     }
 
     private function pending(callable $queue): ?object
@@ -243,34 +173,46 @@ final class FingerprintHttpDelivery
         $open = fn () => $queue()->whereIn('state', ['pending_user', 'pending_fp'])->orderBy('id')->lockForUpdate();
         $mine = $open()->where('last_result', 'like', 'http:%')->get();
         // Finish a started job, above all its read-back, before opening another one.
-        $job = $mine->first(fn ($j) => in_array(self::tag($j->last_result)['phase'] ?? '', ['verify', 'clear', 'calok'], true)) ?? $mine->first();
+        $job = $mine->first(fn ($j) => ! in_array(self::tag($j->last_result)['phase'] ?? 'new', ['new', 'again'], true)) ?? $mine->first();
         if ($job) {
-            return $job;
+            return self::tag($job->last_result) ? $job : null;
         }
-        $since = self::notBefore();
-        $job = $since === null ? null : $open()->where('created_at', '>=', gmdate('Y-m-d H:i:s', $since))
+        $job = $open()->where('created_at', '>=', gmdate('Y-m-d H:i:s', self::notBefore()))
             ->where(fn ($q) => $q->whereNull('last_result')->orWhere('last_result', 'fleet_review'))->first();
         if ($job) {
-            $this->save($job, $job->state, ['phase' => 'new', 'attempt' => 1, 'user' => $job->state === 'pending_user', 'kind' => 'n']);
+            $job->last_result = 'http:new:1:'.($job->state === 'pending_user' ? 'u' : 'f').':n';
+            $this->save($job, $job->state, []);
         }
 
         return $job;
     }
 
-    /** True while a sent command is still open. Closes it when its time is up. */
-    private function waiting(object $job): bool
+    /** True while a sent command is still open. A deadline closes it as unknown or failed, never as a finding. */
+    private function waiting(Device $device, object $job): bool
     {
         $tag = self::tag($job->last_result);
         if (! $tag) {
             return true;
         }
-        if ($tag['acked'] && strtotime($job->updated_at.' UTC') <= time() - self::GRACE) {
-            $this->absent($job, $tag);
+        $since = time() - strtotime($job->updated_at.' UTC');
+        if ($tag['phase'] === 'ros') {
+            $verdict = $this->roster->verdict($device, self::owner($job), $this->counts, $this->ip);
+            if ($verdict === 'proved') {
+                $this->identify($device, $job);
+            } elseif ($verdict !== 'waiting') {
+                $this->save($job, 'failed', ['phase' => 'noproof', 'note' => $verdict]);
+            }
+
+            return $verdict === 'waiting';
+        }
+        if ($tag['acked'] && $tag['phase'] === 'pre' && $since >= self::SETTLE) {
+            // Nothing contradicted the proof already held. The silence itself proves nothing.
+            $this->save($job, $tag['user'] === 'u' ? 'pending_user' : 'pending_fp', ['phase' => 'clear']);
 
             return false;
         }
-        if (strtotime($job->sent_at.' UTC') <= time() - self::TIMEOUT) {
-            $this->save($job, 'unknown', ['note' => 'no_ack_'.$tag['phase'], 'phase' => 'timeout', 'acked' => false] + $tag);
+        if ($since >= self::TIMEOUT) {
+            $this->save($job, 'unknown', ['phase' => 'timeout', 'note' => ($tag['acked'] ? 'no_template_received_' : 'no_reply_').$tag['phase']]);
 
             return false;
         }
@@ -278,51 +220,120 @@ final class FingerprintHttpDelivery
         return true;
     }
 
-    /** The terminal answered the query but returned no template for this slot. */
-    private function absent(object $job, array $tag): void
+    /** The user list is complete. Decide what it allows for this job. */
+    private function identify(Device $device, object $job): void
     {
-        $tag['acked'] = false;
-        match ($tag['phase']) {
-            'pre' => $this->save($job, $tag['user'] ? 'pending_user' : 'pending_fp', ['phase' => 'clear'] + $tag),
-            // The important one: an earlier "Return=0" for the template meant nothing.
-            'rb' => $this->save($job, 'unknown', ['phase' => 'absent', 'note' => 'acknowledged_but_not_stored'] + $tag),
-            default => $this->save($job, 'failed', ['phase' => 'calfail', 'note' => 'known_slot_not_returned'] + $tag),
+        $s = $this->roster->state($device);
+        $tag = self::tag($job->last_result);
+        $known = EmployeeBiometric::query()->where('device_id', $device->id)->where('biometric_type', 'fingerprint')
+            ->distinct()->pluck('employee_code')->all();
+        foreach (FingerprintReport::load()['slots'] ?? [] as $key => $copies) {
+            if (isset($copies[$device->id])) {
+                $known[] = explode(':', (string) $key, 2)[0];
+            }
+        }
+        if ($this->roster->recognised($s, $known) < 0.8) {
+            $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'recipient_not_recognised']);
+
+            return;
+        }
+        $user = $this->roster->user($s, (string) $job->employee_code);
+        if ($user === null) {
+            $tag['user'] === 'f'
+                ? $this->save($job, 'failed', ['phase' => 'blocked', 'note' => 'user_missing_on_terminal'])
+                : $this->save($job, 'pending_user', ['phase' => 'proved', 'user' => 'u']);
+
+            return;
+        }
+        if (! $user['same']) {
+            $this->save($job, 'conflict', ['phase' => 'blocked', 'note' => 'number_belongs_to_another_name']);
+
+            return;
+        }
+        // The person is already there: nothing about the account is sent. The slot needs its own proof.
+        [$state, $note] = $this->slot($device, $job, $s['prints']);
+        $this->save($job, $state, ['phase' => $state === 'pending_fp' ? 'proved' : 'blocked', 'note' => $note, 'user' => $tag['user'] === 'f' ? 'f' : 'x']);
+    }
+
+    /**
+     * An empty slot of an existing user can only be shown by a complete fingerprint read that an
+     * operator started on purpose, because it moves every template of that terminal over HTTP.
+     */
+    private function slot(Device $device, object $job, int $prints): array
+    {
+        $scan = app(FingerprintScan::class)->state($device);
+        $slots = ($scan['reported'] ?? []) + ($scan['seen'] ?? []);
+        $key = $job->employee_code.':'.$job->finger_slot;
+        if (isset($slots[$key])) {
+            return hash_equals(trim($job->version_hash), $slots[$key]) ? ['already_present', 'seen_in_full_read'] : ['conflict', 'slot_holds_another_template'];
+        }
+        $complete = $scan && $scan['sent'] && $scan['ack'] === '0' && ! $scan['invalid'] && time() - $scan['sent'] < 3600
+            && time() - max($scan['last'], $scan['sent']) >= 30 && count($slots) === $prints;
+
+        return $complete ? ['pending_fp', null] : ['failed', 'slot_not_proven_empty_run_full_read'];
+    }
+
+    /** null = the proof still holds in this very poll. 'wait' = ask again later. Anything else ends the job. */
+    private function proofIssue(Device $device, object $job): ?string
+    {
+        $tag = self::tag($job->last_result);
+        $s = $this->roster->state($device);
+
+        return match (true) {
+            ! $s || $s['owner'] !== self::owner($job) || $s['proved'] === null || time() - $s['proved'] >= self::PROOF => 'proof_expired',
+            ! $this->roster->sameSource($s, $this->ip) => 'terminal_address_changed',
+            $this->counts === null => 'wait',
+            $this->counts['prints'] !== $s['prints'] => 'terminal_changed_since_proof',
+            $this->counts['users'] === $s['users'] + ($tag['phase'] === 'made' ? 1 : 0) => null,
+            $tag['phase'] === 'made' && $this->counts['users'] === $s['users'] => 'wait',
+            default => 'terminal_changed_since_proof',
         };
     }
 
-    private function query(object $job, string $phase, string $pin): string
+    private function send(object $job, string $phase, string $command): string
     {
-        $tag = self::tag($job->last_result);
-        $this->save($job, 'sent_fp', ['phase' => $phase, 'acked' => false, 'note' => null] + $tag, true);
+        $id = FingerprintHttpChannel::jobId((int) $job->id, self::tag($job->last_result)['attempt'], $phase);
+        $this->save($job, $phase === 'usr' ? 'sent_user' : 'sent_fp', ['phase' => $phase], true);
 
-        return 'C:'.self::queryId((int) $job->id, $phase).":DATA QUERY FINGERTMP PIN=$pin\tFID={$job->finger_slot}";
+        return "C:$id:$command";
     }
 
-    /** Called by FingerprintReviewService::next() once every ledger, identity and version check has passed. */
-    public function step(object $job, EmployeeBiometric $row, Device $source, Device $target): ?array
+    /** Runs once every ledger, identity and version check has passed for this poll. */
+    private function command(object $job, EmployeeBiometric $row, Device $source, Device $target): ?string
     {
         $tag = self::tag($job->last_result);
         if ($reason = $this->templateIssue($row, $source, $target)) {
-            $this->save($job, 'failed', ['phase' => 'blocked', 'note' => $reason] + $tag);
+            $this->save($job, 'failed', ['phase' => 'blocked', 'note' => $reason]);
 
             return null;
         }
-        // "Empty" is only trusted for a short time.
-        if ($tag['phase'] !== 'clear' || strtotime($job->updated_at.' UTC') < time() - 600) {
-            $payload = $tag['kind'] === 'o' && ! in_array($tag['phase'], ['calok', 'clear'], true)
-                ? $this->query($job, 'cal', (string) $row->employee_code)
-                : $this->query($job, 'pre', (string) $job->employee_code);
+        if (in_array($tag['phase'], ['new', 'again'], true)) {
+            if ($this->counts === null || ! $this->roster->available($target)) {
+                FingerprintHttpChannel::note($target, $this->counts === null ? 'counts_not_reported' : 'roster_cooldown');
 
-            return ['id' => null, 'kind' => 'QUERY', 'payload' => $payload];
+                return null;
+            }
+            $this->roster->start($target, self::owner($job), (string) $this->ip, $this->counts, [(string) $job->employee_code => (string) $job->user_name]);
+
+            return $this->send($job, 'ros', 'DATA QUERY USERINFO');
         }
-        $user = $job->state === 'pending_user';
-        $wire = FingerprintReviewService::ledgerId((int) $job->id, ! $user);
-        $payload = $user
-            ? "C:$wire:DATA UPDATE USERINFO PIN={$job->employee_code}\tName={$job->user_name}\tPri=0"
-            : "C:$wire:DATA UPDATE FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}\tSize=".$this->size($row)."\tValid=1\tTMP={$row->template_data}";
-        $this->save($job, $user ? 'sent_user' : 'sent_fp', ['phase' => $user ? 'usr' : 'fp', 'note' => null] + $tag, true);
+        $issue = $this->proofIssue($target, $job);
+        if ($issue === 'wait') {
+            return 'OK';
+        }
+        if ($issue !== null) {
+            $this->save($job, 'failed', ['phase' => 'noproof', 'note' => $issue]);
 
-        return ['id' => $wire, 'kind' => $user ? 'USERINFO' : 'FINGERTMP', 'payload' => $payload];
+            return null;
+        }
+        $slot = "PIN={$job->employee_code}\tFID={$job->finger_slot}";
+
+        return match (true) {
+            $tag['phase'] === 'proved' => $this->send($job, 'pre', "DATA QUERY FINGERTMP $slot"),
+            $tag['phase'] === 'clear' && $tag['user'] === 'u' => $this->send($job, 'usr', "DATA UPDATE USERINFO PIN={$job->employee_code}\tName={$job->user_name}\tPri=0"),
+            in_array($tag['phase'], ['clear', 'made'], true) => $this->send($job, 'fp', "DATA UPDATE FINGERTMP $slot\tSize=".$this->size($row)."\tValid=1\tTMP={$row->template_data}"),
+            default => null,
+        };
     }
 
     private function size(EmployeeBiometric $row): int
@@ -344,7 +355,7 @@ final class FingerprintHttpDelivery
         if (! in_array($this->size($row), [strlen($data), strlen((string) base64_decode($data, true))], true)) {
             return 'size_does_not_match_template';
         }
-        if ($source->id === $target->id) {
+        if ((int) $source->id === (int) $target->id) {
             return null;
         }
         $a = FingerprintTerminalInfo::parse((array) $source->raw_config)['algorithm'];
@@ -357,113 +368,104 @@ final class FingerprintHttpDelivery
         };
     }
 
-    // ---- Replies -----------------------------------------------------------
+    // ---- Uploads and replies -------------------------------------------------
 
-    /** Null = not ours. True = consumed (including late, duplicate or untrusted replies, which change nothing). */
+    /** User lines that answer our own list request. Returns how many were consumed, or null to handle the upload as usual. */
+    public function capture(Request $request, Device $device, array $context): ?int
+    {
+        if ($this->roster->state($device) === null || $this->channel->denial($request, $device) !== null) {
+            return null;
+        }
+
+        return $this->roster->capture($request, $device, strtoupper(trim((string) ($context['table'] ?? ''))), (string) $context['raw_body']);
+    }
+
+    /** Null = not ours. True = consumed; late, duplicate, foreign or untrusted replies change nothing. */
     public function acknowledge(Request $request, Device $device, array $record): ?bool
     {
-        if (! self::listed((string) $device->serial_number)) {
+        $id = FingerprintHttpChannel::decode($record);
+        if (! $id || ! FingerprintHttpChannel::listed((string) $device->serial_number)) {
             return null;
         }
-        $id = trim((string) ($record['ID'] ?? $record['CmdID'] ?? $record['id'] ?? ''));
         $code = trim((string) ($record['Return'] ?? $record['return'] ?? ''));
-        if (! ctype_digit($id) || strlen($id) > 10) {
-            return null;
-        }
-        $wire = (int) $id;
-        if ($wire > self::QUERY_BASE && $wire < self::QUERY_END) {
-            $jobId = intdiv($wire - self::QUERY_BASE, 3);
-            $phase = array_search(($wire - self::QUERY_BASE) % 3, self::QUERIES, true);
-        } elseif (($ledger = FingerprintReviewService::ledgerJob($record)) !== null) {
-            [$jobId, $phase] = [$ledger[0], $ledger[1] ? 'fp' : 'usr'];
-        } else {
-            return null;
-        }
+        if ($id[0] === 'probe') {
+            $this->probe->acknowledge($request, $device, $id[1], $id[2], $code);
 
-        return $this->db()->transaction(function () use ($request, $device, $jobId, $phase, $code) {
+            return true;
+        }
+        [, $jobId, $attempt, $phase] = $id;
+
+        return DB::connection('sqlsrv')->transaction(function () use ($request, $device, $jobId, $attempt, $phase, $code) {
             $job = $this->rows()->where('id', $jobId)->where('target_device_id', $device->id)
                 ->where('target_serial', $device->serial_number)->lockForUpdate()->first();
             $tag = self::tag($job?->last_result);
-            if (! $tag) {
-                return in_array($phase, ['fp', 'usr'], true) ? null : true;
-            }
-            if (! in_array($job->state, ['sent_user', 'sent_fp'], true) || $tag['phase'] !== $phase || $tag['acked']
-                || ! preg_match('/^-?\d{1,9}$/D', $code) || $this->denial($request, $device) !== null) {
+            if (! $tag || ! in_array($job->state, ['sent_user', 'sent_fp'], true) || $tag['phase'] !== $phase || $tag['attempt'] !== $attempt
+                || $tag['acked'] || ! preg_match('/^-?\d{1,9}$/D', $code) || $this->channel->denial($request, $device) !== null) {
                 return true;
             }
-            $tag['note'] = null;
-            if (isset(self::QUERIES[$phase])) {
-                if ($code === '0') {
-                    $this->save($job, 'sent_fp', ['acked' => true] + $tag);
-                } elseif ($phase !== 'cal' && in_array((int) $code, config('zkteco.fingerprint_http_empty_codes', []), true)) {
-                    $this->absent($job, $tag);
-                } else {
-                    $this->save($job, $phase === 'rb' ? 'unknown' : 'failed', ['phase' => 'noread', 'note' => $phase.'_return_'.$code] + $tag);
-                }
-            } elseif ($code !== '0') {
-                $this->save($job, 'failed', ['phase' => 'rejected', 'note' => $phase.'_return_'.$code] + $tag);
-            } else {
-                $this->save($job, 'pending_fp', ['phase' => $phase === 'usr' ? 'clear' : 'verify'] + $tag);
+            $roster = $this->roster->state($device);
+            if ($phase !== 'rb' && (! $roster || $roster['owner'] !== self::owner($job)
+                || ! $this->roster->sameSource($roster, FingerprintHttpChannel::sourceIp($request)))) {
+                return true;
             }
+            $empty = FingerprintHttpProbe::result((string) $device->serial_number)['empty'] ?? null;
+            match (true) {
+                $phase === 'ros' => $this->roster->acknowledge($device, self::owner($job), $code),
+                $phase === 'pre' && $code === (string) $empty, $phase === 'rb' && $code === '0' => $this->save($job, 'sent_fp', ['acked' => true]),
+                $phase === 'pre' => $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'unexpected_slot_reply_'.$code]),
+                $phase === 'rb' => $this->save($job, 'unknown', ['phase' => 'unread', 'note' => 'read_back_return_'.$code]),
+                $code !== '0' => $this->save($job, 'failed', ['phase' => 'rejected', 'note' => $phase.'_return_'.$code]),
+                default => $this->save($job, 'pending_fp', ['phase' => $phase === 'usr' ? 'made' : 'verify']),
+            };
 
             return true;
         }, 3);
     }
 
-    /** Compare what the terminal says is in the slot. Runs after normal storage; never changes it. */
+    /** Fingerprints that arrived from this terminal. Runs after normal storage; never changes it. */
     public function observe(Request $request, Device $device, iterable $rows): void
     {
-        if (! self::listed((string) $device->serial_number) || $this->denial($request, $device) !== null || ! $this->review->ready()) {
+        if ($this->channel->denial($request, $device) !== null) {
             return;
         }
-        $this->db()->transaction(function () use ($device, $rows) {
-            $job = $this->rows()->where('target_device_id', $device->id)->where('target_serial', $device->serial_number)
-                ->where('state', 'sent_fp')->where('last_result', 'like', 'http:%')->orderBy('id')->lockForUpdate()->first();
-            $tag = self::tag($job?->last_result);
-            if (! $tag || ! isset(self::QUERIES[$tag['phase']])) {
-                return;
-            }
-            $source = EmployeeBiometric::query()->find($job->source_biometric_id);
-            $pin = $tag['phase'] === 'cal' ? (string) $source?->employee_code : (string) $job->employee_code;
-            foreach ($rows as $row) {
-                if ($row['biometric_type'] !== 'fingerprint' || (string) $row['employee_code'] !== $pin
-                    || (string) $row['template_index'] !== (string) $job->finger_slot || empty($row['template_data'])) {
-                    continue;
+        $this->probe->observe($device, $rows);
+        if (! $this->review->ready()) {
+            return;
+        }
+        DB::connection('sqlsrv')->transaction(function () use ($device, $rows) {
+            $jobs = $this->rows()->where('target_device_id', $device->id)->where('target_serial', $device->serial_number)
+                ->whereIn('state', self::OPEN)->where('last_result', 'like', 'http:%')->orderBy('id')->lockForUpdate()->get();
+            foreach ($jobs as $job) {
+                $tag = self::tag($job->last_result);
+                foreach ($rows as $row) {
+                    if ($tag && $row['biometric_type'] === 'fingerprint' && ! empty($row['template_data'])
+                        && TerminalRoster::digest((string) $row['employee_code']) === TerminalRoster::digest((string) $job->employee_code)
+                        && (string) $row['template_index'] === (string) $job->finger_slot) {
+                        $source = EmployeeBiometric::query()->find($job->source_biometric_id);
+                        $this->conclude($job, $tag['phase'], $row['is_valid'] === false ? 'differs'
+                            : FingerprintHttpChannel::compare((string) $row['template_data'], trim((string) $job->version_hash), (string) $source?->template_data));
+                        break;
+                    }
                 }
-                $result = $row['is_valid'] === false ? 'differs'
-                    : self::compare((string) $row['template_data'], trim((string) $job->version_hash), (string) $source?->template_data);
-                $this->conclude($job, ['acked' => false, 'note' => $result] + $tag, $result !== 'differs');
-
-                return;
             }
         }, 3);
     }
 
-    public static function compare(string $actual, string $hash, string $expected): string
+    /** The slot is occupied. Depending on when that is learned, it confirms the job or stops it. */
+    private function conclude(object $job, string $phase, string $result): void
     {
-        if (hash_equals(strtoupper($hash), strtoupper(hash('sha256', $actual)))) {
-            return 'exact';
-        }
-        $a = base64_decode($actual, true);
-        $b = base64_decode($expected, true);
-
-        // Some firmware pads the binary record. Anything beyond trailing zero bytes is a difference.
-        return $a && $b && hash_equals(strtoupper($hash), strtoupper(hash('sha256', $expected)))
-            && rtrim($a, "\0") === rtrim($b, "\0") ? 'equivalent' : 'differs';
-    }
-
-    private function conclude(object $job, array $tag, bool $same): void
-    {
-        match ($tag['phase']) {
-            'cal' => $same
-                ? $this->save($job, $tag['user'] ? 'pending_user' : 'pending_fp', ['phase' => 'calok'] + $tag)
-                : $this->save($job, 'failed', ['phase' => 'calfail', 'note' => 'read_back_not_stable'] + $tag),
-            'pre' => $same
-                ? $this->save($job, 'already_present', ['phase' => 'present'] + $tag)
-                : $this->save($job, 'conflict', ['phase' => 'occupied', 'note' => 'slot_holds_another_template'] + $tag),
+        $same = $result !== 'differs';
+        match (true) {
+            in_array($phase, ['new', 'again'], true) => null,
+            $phase === 'rb' => $same
+                ? $this->save($job, 'done', ['phase' => 'verified', 'note' => $result])
+                : $this->save($job, 'unknown', ['phase' => 'mismatch', 'note' => 'stored_template_differs']),
+            // Between sending and read-back a matching upload is only an echo; the read-back still follows.
+            in_array($phase, ['fp', 'verify'], true) => $same ? null
+                : $this->save($job, 'unknown', ['phase' => 'mismatch', 'note' => 'other_template_after_sending']),
             default => $same
-                ? $this->save($job, 'done', ['phase' => 'verified'] + $tag)
-                : $this->save($job, 'unknown', ['phase' => 'mismatch', 'note' => 'stored_template_differs'] + $tag),
+                ? $this->save($job, 'already_present', ['phase' => 'present', 'note' => $result])
+                : $this->save($job, 'conflict', ['phase' => 'occupied', 'note' => 'slot_holds_another_template']),
         };
     }
 
@@ -476,18 +478,25 @@ final class FingerprintHttpDelivery
         }
     }
 
-    /** A retry always starts by reading the slot again, so it cannot create a duplicate. */
+    private function requireUnlocked(string $serial): void
+    {
+        $this->require(FingerprintHttpChannel::mode() === 'deliver' && FingerprintHttpChannel::listed($serial) && self::notBefore() !== null,
+            'HTTP delivery is not enabled for this terminal.');
+        $this->require(FingerprintHttpProbe::result($serial) !== null, 'Run the read check on this terminal first.');
+    }
+
+    /** A retry starts from the beginning: every proof is collected again before anything is sent. */
     public function retry(int $id, int $actor): void
     {
         $this->require($actor > 0, 'An operator is required.');
-        $this->db()->transaction(function () use ($id, $actor) {
+        DB::connection('sqlsrv')->transaction(function () use ($id, $actor) {
             $job = $this->rows()->where('id', $id)->lockForUpdate()->first();
             $this->require($job && in_array($job->state, ['failed', 'unknown', 'stale'], true), 'Only failed, unknown or stale jobs can be retried.');
-            $this->require(self::listed($job->target_serial), 'HTTP delivery is not enabled for this terminal.');
-            $tag = self::tag($job->last_result) ?? ['attempt' => 1, 'user' => false, 'kind' => 'n'];
+            $this->requireUnlocked($job->target_serial);
+            $tag = self::tag($job->last_result) ?? ['attempt' => 1, 'user' => 'f', 'kind' => 'n'];
             $this->require($tag['attempt'] < self::MAX_ATTEMPTS, 'Attempt limit reached. Investigate the terminal.');
-            $this->save($job, $tag['user'] ? 'pending_user' : 'pending_fp',
-                ['phase' => 'again', 'acked' => false, 'attempt' => $tag['attempt'] + 1, 'note' => null] + $tag);
+            $job->last_result = self::pack(['phase' => 'again'] + $tag);
+            $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => 'again', 'attempt' => $tag['attempt'] + 1]);
             TerminalRegistry::audit($job->target_serial, 'fp_http_retry', "job $id attempt ".($tag['attempt'] + 1), $actor);
         });
     }
@@ -499,17 +508,16 @@ final class FingerprintHttpDelivery
     public function queueOffice(int $biometric, string $pin, int $actor): int
     {
         $this->require($actor > 0 && $this->review->ready(), 'Delivery unavailable.');
-        $this->require(self::listed(EmployeeEnrollment::OFFICE_SERIAL) && self::notBefore() !== null, 'HTTP delivery is not enabled for the office terminal.');
+        $this->requireUnlocked(EmployeeEnrollment::OFFICE_SERIAL);
 
-        return $this->db()->transaction(function () use ($biometric, $pin, $actor) {
+        return DB::connection('sqlsrv')->transaction(function () use ($biometric, $pin, $actor) {
             $device = Device::query()->where('serial_number', EmployeeEnrollment::OFFICE_SERIAL)->lockForUpdate()->limit(2)->get();
             $this->require($device->count() === 1 && $device->first()->status === Device::STATUS_ACTIVE, 'Office terminal is not active.');
             $device = $device->first();
             $row = EmployeeBiometric::query()->whereKey($biometric)->lockForUpdate()->first();
             $this->require($row && $this->officeSource($row, $device), 'Use the office TEST finger after approving it as a source on the dashboard.');
             $this->require($pin !== (string) $row->employee_code && app(EmployeeEnrollment::class)->officePinFree($pin), 'Choose an unused TEST number.');
-            $this->require(! $this->rows()->where('target_device_id', $device->id)
-                ->whereIn('state', ['pending_user', 'pending_fp', 'sent_user', 'sent_fp'])->exists(), 'Another office delivery is open.');
+            $this->require(! $this->rows()->where('target_device_id', $device->id)->whereIn('state', self::OPEN)->exists(), 'Another office delivery is open.');
             $hash = strtoupper(hash('sha256', (string) $row->template_data));
             $this->require(! $this->rows()->where('source_biometric_id', $row->id)->where('version_hash', $hash)
                 ->where('target_device_id', $device->id)->exists(), 'This template was already used. Retry that job or capture a new TEST finger.');
@@ -546,13 +554,14 @@ final class FingerprintHttpDelivery
         $safe = $device->serial_number === EmployeeEnrollment::OFFICE_SERIAL && $row && $this->officeSource($row, $device)
             && hash_equals(trim($job->version_hash), strtoupper(hash('sha256', (string) $row->template_data)))
             && in_array($pin, OfficeEnrollmentTest::CANDIDATES, true) && $pin !== (string) $row->employee_code
-            && ! DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber', $pin)->exists();
+            && ! DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber', $pin)->exists()
+            && ! EmployeeBiometric::query()->where('device_id', $device->id)->where('employee_code', $pin)->exists();
         if (! $safe) {
-            $this->save($job, 'stale', ['phase' => 'blocked', 'note' => 'office_test_changed'] + self::tag($job->last_result));
+            $this->save($job, 'stale', ['phase' => 'blocked', 'note' => 'office_test_changed']);
 
             return null;
         }
 
-        return $this->step($job, $row, $device, $device)['payload'] ?? null;
+        return $this->command($job, $row, $device, $device);
     }
 }
