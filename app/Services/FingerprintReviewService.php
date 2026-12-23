@@ -315,6 +315,18 @@ final class FingerprintReviewService
         return $id > self::WIRE_BASE && $id < self::WIRE_END ? $id : null;
     }
 
+    /** [job id, is template] for a ledger reply, or null. */
+    public static function ledgerJob(array $record): ?array
+    {
+        $wire = self::wireId($record);
+        return $wire === null ? null : [intdiv($wire - self::WIRE_BASE,2), ($wire - self::WIRE_BASE) % 2 === 1];
+    }
+
+    public static function ledgerId(int $job, bool $template): int
+    {
+        return self::WIRE_BASE + 2*$job + (int)$template;
+    }
+
     private function setState(int $id, string $state, ?string $result = null, bool $sent = false): void
     {
         $this->rows()->where('id',$id)->update([
@@ -377,21 +389,31 @@ final class FingerprintReviewService
         },3);
     }
 
-    public function next(Device $device, ?string $mode=null, bool $secure=false): ?array
+    public function next(Device $device, ?string $mode=null, bool $secure=false, ?int $http=null): ?array
     {
         if ($device->serial_number===OfficeDelivery::HILI) OfficeDelivery::notePoll($device,$mode,$secure);
         // A serial-only poll can request an isolated preview, never take delivery.
-        if (!FingerprintScan::trusted($mode) || !$this->ready() || !$this->registered($device)) return null;
+        // $http is one job id, passed only by FingerprintHttpDelivery after its own channel checks.
+        if (($http===null && !FingerprintScan::trusted($mode)) || !$this->ready() || !$this->registered($device)) return null;
         if (!TerminalRegistry::allows($device->serial_number,'sync_out')) return null;
-        return $this->db()->transaction(function () use ($device,$secure) {
+        return $this->db()->transaction(function () use ($device,$secure,$http) {
             // Serialize polls for one target; do not duplicate an in-flight command.
             $locked = Device::query()->whereKey($device->id)->lockForUpdate()->first();
             if (! $locked || $locked->serial_number !== $device->serial_number) return null;
             $queue = $this->rows()->where('target_device_id',$device->id)->where('target_serial',$device->serial_number);
-            (clone $queue)->whereIn('state',['sent_user','sent_fp'])->where('sent_at','<',now('UTC')->subMinutes(5))
-                ->update(['state'=>'unknown','last_result'=>'ack_timeout_no_retry','updated_at'=>now('UTC')]);
+            // The two delivery paths never pick up each other's jobs.
+            $own = $http!==null
+                ? static fn ($q) => $q->where('id',$http)->where('last_result','like','http:%')
+                : static fn ($q) => $q->whereNull('last_result')->orWhere('last_result','not like','http:%');
+            if ($http===null) {
+                (clone $queue)->where($own)->whereIn('state',['sent_user','sent_fp'])->where('sent_at','<',now('UTC')->subMinutes(5))
+                    ->update(['state'=>'unknown','last_result'=>'ack_timeout_no_retry','updated_at'=>now('UTC')]);
+                // Closes an HTTP job left open when that path is switched off.
+                (clone $queue)->whereIn('state',['sent_user','sent_fp'])->where('sent_at','<',now('UTC')->subMinutes(15))
+                    ->update(['state'=>'unknown','last_result'=>'ack_timeout_no_retry','updated_at'=>now('UTC')]);
+            }
             if ((clone $queue)->whereIn('state',['sent_user','sent_fp'])->exists()) return null;
-            $job = (clone $queue)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
+            $job = (clone $queue)->where($own)->whereIn('state',['pending_user','pending_fp'])->orderBy('id')->lockForUpdate()->first();
             if (! $job) return null;
             $enrollment=$job->last_result==='enrollment';
             if ($enrollment && (!$secure || !EmployeeEnrollment::enabled($device))) return null;
@@ -464,6 +486,7 @@ final class FingerprintReviewService
                 $this->setState($job->id,'stale','employee_name_changed');
                 return null;
             }
+            if ($http!==null) return app(FingerprintHttpDelivery::class)->step($job,$row,$source,$device);
             $isUser = $job->state === 'pending_user';
             $wire = self::WIRE_BASE + 2*(int)$job->id + ($isUser ? 0 : 1);
             if ($isUser) {

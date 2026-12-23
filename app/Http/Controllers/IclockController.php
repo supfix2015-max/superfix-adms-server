@@ -24,7 +24,12 @@ class IclockController extends Controller
 
     public function getrequest(Request $request): Response
     {
-        return $this->respond(fn () => $this->zkTecoService->handleGetRequest($request));
+        $response = $this->respond(fn () => $this->zkTecoService->handleGetRequest($request));
+        if ($request->attributes->get('adms_exact_length')) {
+            $response->headers->set('Content-Length', (string) strlen((string) $response->getContent()));
+        }
+
+        return $response;
     }
 
     public function devicecmd(Request $request): Response
