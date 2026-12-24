@@ -115,7 +115,7 @@ final class TerminalRoster
                 }
                 continue;
             }
-            preg_match('/\tName\s*=\s*([^\t]*)/i', $line, $name);
+            preg_match('/\tName *= *([^\t]*)/i', $line, $name);
             preg_match('/\t(?:Pri|Privilege)\s*=\s*(\d+)/i', $line, $pri);
             $users[self::digest($m[1])] = [trim($name[1] ?? ''), (int) ($pri[1] ?? 0)];
         }

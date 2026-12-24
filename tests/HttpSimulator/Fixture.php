@@ -101,6 +101,20 @@ final class Fixture
             }
             Cache::store('file')->put($key, $s, 3600);
         }
+        foreach (['fp-http-user:'.$id => ['at', 'acked'], 'fp-http-answers:'.$id => ['sent', 'acked']] as $key => $fields) {
+            if ($s = Cache::store('file')->get($key)) {
+                foreach ($fields as $f) {
+                    $s[$f] = empty($s[$f]) ? $s[$f] ?? null : $s[$f] - $seconds;
+                }
+                Cache::store('file')->put($key, $s, 3600);
+            }
+        }
+        if ($s = Cache::store('file')->get('fp-http-identity:'.$id)) {
+            $s['open'] = array_map(fn ($q) => ['sent' => $q['sent'] - $seconds] + $q, $s['open']);
+            $s['trusted'] = array_map(fn ($until) => $until - $seconds, $s['trusted']);
+            $s['rest'] = array_map(fn ($until) => $until - $seconds, $s['rest']);
+            Cache::store('file')->put('fp-http-identity:'.$id, $s, 86400);
+        }
         foreach ($this->db->select('SELECT id,updated_at,sent_at FROM adms.fingerprint_sync_reviews WHERE target_device_id=?', [$id]) as $r) {
             $back = fn ($v) => $v === null ? null : gmdate('Y-m-d H:i:s', strtotime($v.' UTC') - $seconds);
             $this->db->update('UPDATE adms.fingerprint_sync_reviews SET updated_at=?,sent_at=? WHERE id=?', [$back($r->updated_at), $back($r->sent_at), $r->id]);

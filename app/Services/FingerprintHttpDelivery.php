@@ -16,6 +16,9 @@ use Illuminate\Validation\ValidationException;
  *
  *   user list proven complete -> slot read shows no template -> [new user] -> template -> read back -> compare
  *
+ * In direct mode (FingerprintHttpChannel::direct) nobody has to punch: the address answers for a known fingerprint
+ * first, and the first step asks about this one number instead of reading the whole list.
+ *
  * Rules that hold for every job:
  *  - a missing answer is never evidence. It ends in unknown or failed, not in a write;
  *  - USERINFO is sent only for a number proven absent, so no existing name or privilege can change;
@@ -31,6 +34,8 @@ final class FingerprintHttpDelivery
     private const SETTLE = 45;
     /** Milliseconds. A delivery holds the terminal's own row, which every punch of that terminal updates. */
     private const LOCK_WAIT = 3000;
+    /** Direct mode: how long an upload that contradicts a "no" is awaited. */
+    private const PAUSE = 15;
     private const OPEN = ['pending_user', 'pending_fp', 'sent_user', 'sent_fp'];
 
     private ?array $counts = null;
@@ -41,6 +46,9 @@ final class FingerprintHttpDelivery
         private FingerprintHttpChannel $channel,
         private FingerprintHttpProbe $probe,
         private TerminalRoster $roster,
+        private TerminalIdentity $identity,
+        private TerminalUserQuestion $question,
+        private TerminalAnswers $answers,
     ) {}
 
     private function rows()
@@ -115,6 +123,9 @@ final class FingerprintHttpDelivery
         }
         $this->counts = FingerprintHttpChannel::counts($request);
         $this->ip = FingerprintHttpChannel::sourceIp($request);
+        if (FingerprintHttpChannel::direct()) {
+            return $this->pollDirect($request, $device);
+        }
         $roster = app(DeviceRosterPreviewService::class)->state($serial);
         $reason = $this->channel->denial($request, $device) ?? match (true) {
             self::notBefore() === null => 'not_before_missing',
@@ -127,6 +138,11 @@ final class FingerprintHttpDelivery
             return null;
         }
 
+        return $this->locked($device);
+    }
+
+    private function locked(Device $device): ?string
+    {
         // Without a limit SQL Server waits forever, and attendance from this terminal would wait with it.
         $db = DB::connection('sqlsrv');
         $db->unprepared('SET LOCK_TIMEOUT '.self::LOCK_WAIT);
@@ -134,6 +150,59 @@ final class FingerprintHttpDelivery
         $db->unprepared('SET LOCK_TIMEOUT -1');
 
         return $next;
+    }
+
+    /** Nothing is asked while no delivery waits. Then: is this address the terminal, how does it say no, and only then the job. */
+    private function pollDirect(Request $request, Device $device): ?string
+    {
+        $roster = app(DeviceRosterPreviewService::class)->state((string) $device->serial_number);
+        $reason = $this->channel->denial($request, $device) ?? match (true) {
+            self::notBefore() === null => 'not_before_missing',
+            FingerprintScan::windowOpen(app(FingerprintScan::class)->state($device)) || ($roster && $roster['status'] !== 'closed') => 'other_read_in_progress',
+            ! $this->waitingFor($device) => 'nothing_to_deliver',
+            $this->identity->resting($device, $this->ip) => 'terminal_not_recognised',
+            default => null,
+        };
+        FingerprintHttpChannel::note($device, $reason);
+        if ($reason !== null) {
+            return null;
+        }
+        if (! $this->identity->trusted($device, $this->ip)) {
+            return $this->identity->ask($device, (string) $this->ip);
+        }
+        if (! TerminalAnswers::result($device)) {
+            if ($why = TerminalAnswers::failure($device)) {
+                FingerprintHttpChannel::note($device, 'answers_'.$why);
+
+                return null;
+            }
+
+            return $this->answers->poll($device);
+        }
+
+        return $this->locked($device);
+    }
+
+    private function waitingFor(Device $device): bool
+    {
+        return $this->rows()->where('target_device_id', $device->id)->where('target_serial', $device->serial_number)->whereIn('state', self::OPEN)
+            ->where(fn ($q) => $q->where('last_result', 'like', 'http:%')->orWhere(fn ($q) => $this->unclaimed($q)))->exists();
+    }
+
+    /** Approvals nobody has started, recorded after the switch. */
+    private function unclaimed($query)
+    {
+        return $query->whereIn('state', ['pending_user', 'pending_fp'])->where('created_at', '>=', gmdate('Y-m-d H:i:s', self::notBefore()))
+            ->where(fn ($q) => $q->whereNull('last_result')->orWhereIn('last_result', FingerprintHttpChannel::direct() ? ['fleet_review', 'enrollment'] : ['fleet_review']));
+    }
+
+    /** Nothing was written yet: begin again with a new attempt number, or give up after the last one. */
+    private function again(object $job, string $why): void
+    {
+        $tag = self::tag($job->last_result);
+        $tag['attempt'] < self::MAX_ATTEMPTS
+            ? $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => 'again', 'attempt' => $tag['attempt'] + 1, 'note' => $why])
+            : $this->save($job, 'failed', ['phase' => 'noproof', 'note' => $why]);
     }
 
     private function advance(Device $device): ?string
@@ -185,8 +254,7 @@ final class FingerprintHttpDelivery
         if ($job) {
             return self::tag($job->last_result) ? $job : null;
         }
-        $job = $open()->where('created_at', '>=', gmdate('Y-m-d H:i:s', self::notBefore()))
-            ->where(fn ($q) => $q->whereNull('last_result')->orWhere('last_result', 'fleet_review'))->first();
+        $job = $open()->where(fn ($q) => $this->unclaimed($q))->first();
         if ($job) {
             $job->last_result = 'http:new:1:'.($job->state === 'pending_user' ? 'u' : 'f').':n';
             $this->save($job, $job->state, []);
@@ -203,6 +271,14 @@ final class FingerprintHttpDelivery
             return true;
         }
         $since = time() - strtotime($job->updated_at.' UTC');
+        if ($tag['phase'] === 'ask') {
+            return $this->answered($device, $job, $since);
+        }
+        if ($tag['phase'] === 'pre' && ! $tag['acked'] && $since >= self::TIMEOUT && FingerprintHttpChannel::direct()) {
+            $this->again($job, 'no_reply_pre');
+
+            return false;
+        }
         if ($tag['phase'] === 'ros') {
             $verdict = $this->roster->verdict($device, self::owner($job), $this->counts, $this->ip);
             if ($verdict === 'proved') {
@@ -213,7 +289,7 @@ final class FingerprintHttpDelivery
 
             return $verdict === 'waiting';
         }
-        if ($tag['acked'] && $tag['phase'] === 'pre' && $since >= self::SETTLE) {
+        if ($tag['acked'] && $tag['phase'] === 'pre' && $since >= (FingerprintHttpChannel::direct() ? self::PAUSE : self::SETTLE)) {
             // Nothing contradicted the proof already held. The silence itself proves nothing.
             $this->save($job, $tag['user'] === 'u' ? 'pending_user' : 'pending_fp', ['phase' => 'clear']);
 
@@ -226,6 +302,43 @@ final class FingerprintHttpDelivery
         }
 
         return true;
+    }
+
+    /** Direct mode: what the terminal said about this one number. True while the answer is outstanding. */
+    private function answered(Device $device, object $job, int $since): bool
+    {
+        $q = $this->question->state($device);
+        if (! $q || $q['owner'] !== self::owner($job)) {
+            $this->again($job, 'question_lost');
+
+            return false;
+        }
+        if ($q['code'] === null || ($q['user'] === null && time() - $q['acked'] < self::PAUSE)) {
+            if ($since < self::TIMEOUT) {
+                return true;
+            }
+            $this->again($job, 'no_reply_ask');
+
+            return false;
+        }
+        $tag = self::tag($job->last_result);
+        $rule = TerminalAnswers::result($device);
+        if ($q['user'] !== null) {
+            $q['user']['same']
+                ? $this->save($job, 'pending_fp', ['phase' => 'proved', 'user' => $tag['user'] === 'f' ? 'f' : 'x'])
+                : $this->save($job, 'conflict', ['phase' => 'blocked', 'note' => 'number_belongs_to_another_name']);
+        } elseif (! $rule || $q['code'] !== $rule['nouser']) {
+            $this->again($job, 'unexpected_user_reply_'.$q['code']);
+        } elseif ($rule['nouser'] === $rule['user']) {
+            // Same reply for "yes" and "no": only the missing upload would say no, and uploads can be lost.
+            $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'terminal_cannot_show_absence']);
+        } elseif ($tag['user'] === 'f') {
+            $this->save($job, 'failed', ['phase' => 'blocked', 'note' => 'user_missing_on_terminal']);
+        } else {
+            $this->save($job, 'pending_user', ['phase' => 'proved', 'user' => 'u']);
+        }
+
+        return false;
     }
 
     /** The user list is complete. Decide what it allows for this job. */
@@ -320,6 +433,19 @@ final class FingerprintHttpDelivery
 
             return null;
         }
+        if (FingerprintHttpChannel::direct()) {
+            if (in_array($tag['phase'], ['new', 'again'], true)) {
+                return $this->send($job, 'ask', $this->question->open($target, self::owner($job), (string) $job->employee_code, (string) $job->user_name));
+            }
+            $q = $this->question->state($target);
+            if ($tag['phase'] !== 'made' && (! $q || $q['owner'] !== self::owner($job) || time() - $q['at'] >= self::PROOF)) {
+                $this->again($job, 'proof_expired');
+
+                return null;
+            }
+
+            return $this->step($job, $row, $tag);
+        }
         if (in_array($tag['phase'], ['new', 'again'], true)) {
             if ($this->counts === null || ! $this->roster->available($target)) {
                 FingerprintHttpChannel::note($target, $this->counts === null ? 'counts_not_reported' : 'roster_cooldown');
@@ -339,6 +465,12 @@ final class FingerprintHttpDelivery
 
             return null;
         }
+
+        return $this->step($job, $row, $tag);
+    }
+
+    private function step(object $job, EmployeeBiometric $row, array $tag): ?string
+    {
         $slot = "PIN={$job->employee_code}\tFID={$job->finger_slot}";
 
         return match (true) {
@@ -386,6 +518,11 @@ final class FingerprintHttpDelivery
     /** User lines that answer our own list request. Returns how many were consumed, or null to handle the upload as usual. */
     public function capture(Request $request, Device $device, array $context): ?int
     {
+        if (FingerprintHttpChannel::direct()) {
+            return $this->question->state($device) !== null && $this->channel->denial($request, $device) === null
+                && $this->identity->trusted($device, FingerprintHttpChannel::sourceIp($request))
+                ? $this->question->capture($device, strtoupper(trim((string) ($context['table'] ?? ''))), (string) $context['raw_body']) : null;
+        }
         if ($this->roster->state($device) === null || $this->channel->denial($request, $device) !== null) {
             return null;
         }
@@ -401,6 +538,19 @@ final class FingerprintHttpDelivery
             return null;
         }
         $code = trim((string) ($record['Return'] ?? $record['return'] ?? ''));
+        $direct = FingerprintHttpChannel::direct();
+        $trusted = ! $direct || $this->identity->trusted($device, FingerprintHttpChannel::sourceIp($request));
+        if ($id[0] === 'probe' && $direct) {
+            if ($this->channel->denial($request, $device) === null && preg_match('/^-?\d{1,9}$/D', $code)) {
+                match (true) {
+                    $id[1] > FingerprintHttpChannel::QUESTIONS => $this->identity->acknowledge($device, $id[1], $code),
+                    $trusted => $this->answers->acknowledge($device, $id[1], (string) $id[2], $code),
+                    default => null,
+                };
+            }
+
+            return true;
+        }
         if ($id[0] === 'probe') {
             $this->probe->acknowledge($request, $device, $id[1], $id[2], $code);
 
@@ -408,7 +558,11 @@ final class FingerprintHttpDelivery
         }
         [, $jobId, $attempt, $phase] = $id;
 
-        return DB::connection('sqlsrv')->transaction(function () use ($request, $device, $jobId, $attempt, $phase, $code) {
+        if (! $trusted) {
+            return true;
+        }
+
+        return DB::connection('sqlsrv')->transaction(function () use ($request, $device, $jobId, $attempt, $phase, $code, $direct) {
             $job = $this->rows()->where('id', $jobId)->where('target_device_id', $device->id)
                 ->where('target_serial', $device->serial_number)->lockForUpdate()->first();
             $tag = self::tag($job?->last_result);
@@ -416,12 +570,21 @@ final class FingerprintHttpDelivery
                 || $tag['acked'] || ! preg_match('/^-?\d{1,9}$/D', $code) || $this->channel->denial($request, $device) !== null) {
                 return true;
             }
-            $roster = $this->roster->state($device);
-            if ($phase !== 'rb' && (! $roster || $roster['owner'] !== self::owner($job)
+            if ($phase === 'ask') {
+                $this->question->acknowledge($device, self::owner($job), $code);
+
+                return true;
+            }
+            $roster = $direct ? null : $this->roster->state($device);
+            if (! $direct && $phase !== 'rb' && (! $roster || $roster['owner'] !== self::owner($job)
                 || ! $this->roster->sameSource($roster, FingerprintHttpChannel::sourceIp($request)))) {
                 return true;
             }
-            $empty = FingerprintHttpProbe::result((string) $device->serial_number)['empty'] ?? null;
+            if ($direct && $phase === 'pre' && $code === '0') {
+                // The reply for a finger that exists: its upload decides. Without one this is a lost message, not an empty slot.
+                return true;
+            }
+            $empty = ($direct ? TerminalAnswers::result($device) : FingerprintHttpProbe::result((string) $device->serial_number))['empty'] ?? null;
             match (true) {
                 $phase === 'ros' => $this->roster->acknowledge($device, self::owner($job), $code),
                 $phase === 'pre' && $code === (string) $empty, $phase === 'rb' && $code === '0' => $this->save($job, 'sent_fp', ['acked' => true]),
@@ -441,7 +604,16 @@ final class FingerprintHttpDelivery
         if ($this->channel->denial($request, $device) !== null) {
             return;
         }
-        $this->probe->observe($device, $rows);
+        if (FingerprintHttpChannel::direct()) {
+            $ip = FingerprintHttpChannel::sourceIp($request);
+            $this->identity->observe($device, $ip, $rows);
+            if (! $this->identity->trusted($device, $ip)) {
+                return;
+            }
+            $this->answers->observe($device, $rows);
+        } else {
+            $this->probe->observe($device, $rows);
+        }
         if (! $this->review->ready()) {
             return;
         }
@@ -495,7 +667,7 @@ final class FingerprintHttpDelivery
     {
         $this->require(FingerprintHttpChannel::mode() === 'deliver' && FingerprintHttpChannel::listed($serial) && self::notBefore() !== null,
             'HTTP delivery is not enabled for this terminal.');
-        $this->require(FingerprintHttpProbe::result($serial) !== null, 'Run the read check on this terminal first.');
+        $this->require(FingerprintHttpChannel::direct() || FingerprintHttpProbe::result($serial) !== null, 'Run the read check on this terminal first.');
     }
 
     /** A retry starts from the beginning: every proof is collected again before anything is sent. */
@@ -507,10 +679,10 @@ final class FingerprintHttpDelivery
             $this->require($job && in_array($job->state, ['failed', 'unknown', 'stale'], true), 'Only failed, unknown or stale jobs can be retried.');
             $this->requireUnlocked($job->target_serial);
             $tag = self::tag($job->last_result) ?? ['attempt' => 1, 'user' => 'f', 'kind' => 'n'];
-            $this->require($tag['attempt'] < self::MAX_ATTEMPTS, 'Attempt limit reached. Investigate the terminal.');
+            $this->require(FingerprintHttpChannel::direct() || $tag['attempt'] < self::MAX_ATTEMPTS, 'Attempt limit reached. Investigate the terminal.');
             $job->last_result = self::pack(['phase' => 'again'] + $tag);
-            $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => 'again', 'attempt' => $tag['attempt'] + 1]);
-            TerminalRegistry::audit($job->target_serial, 'fp_http_retry', "job $id attempt ".($tag['attempt'] + 1), $actor);
+            $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => 'again', 'attempt' => $tag['attempt'] % self::MAX_ATTEMPTS + 1]);
+            TerminalRegistry::audit($job->target_serial, 'fp_http_retry', "job $id", $actor);
         });
     }
 
@@ -609,6 +781,42 @@ final class FingerprintHttpDelivery
         return $person && $person['issue'] === '' ? $person['label'] : null;
     }
 
+    /** Distribution to this terminal is switched on. Whether it can take a particular finger is decided by its own answers. */
+    public static function delivers(string $serial): bool
+    {
+        return FingerprintHttpChannel::mode() === 'deliver' && FingerprintHttpChannel::direct() && FingerprintHttpChannel::listed($serial) && self::notBefore() !== null;
+    }
+
+    /** One line per branch for a finger: ['id', 'device', 'open', 'ok', 'retry', 'text']. */
+    public function branches(int $biometric, int $source): array
+    {
+        $steps = ['ask' => 'Checking the employee', 'proved' => 'Checking the finger', 'pre' => 'Checking the finger', 'clear' => 'Ready to write',
+            'usr' => 'Adding the employee', 'made' => 'Sending the fingerprint', 'fp' => 'Sending the fingerprint', 'verify' => 'Reading it back', 'rb' => 'Reading it back'];
+        $ends = ['done' => 'Done · read back and identical', 'already_present' => 'Already there', 'conflict' => 'Held · something else is stored there', 'rejected' => 'Rejected'];
+
+        return $this->rows()->where('source_biometric_id', $biometric)->where('target_device_id', '<>', $source)->where('target_device_id', '>', 0)->orderBy('id')->get()
+            ->map(function ($job) use ($steps, $ends) {
+                $tag = self::tag($job->last_result);
+                $open = in_array($job->state, self::OPEN, true);
+                $wait = $open && in_array($tag['phase'] ?? 'new', ['new', 'again'], true) ? FingerprintHttpChannel::lastNote((new Device)->forceFill(['id' => $job->target_device_id])) : null;
+
+                return ['id' => (int) $job->id, 'device' => (int) $job->target_device_id, 'open' => $open, 'ok' => in_array($job->state, ['done', 'already_present'], true),
+                    'retry' => $tag && in_array($job->state, ['failed', 'unknown', 'stale'], true),
+                    'text' => $open ? ($steps[$tag['phase'] ?? ''] ?? 'Waiting for the terminal').($wait && $wait['reason'] ? ' · '.str_replace('_', ' ', $wait['reason']) : '')
+                        : ($ends[$job->state] ?? 'Not completed').(in_array($job->state, ['done', 'already_present'], true) || empty($tag['note']) ? '' : ' · '.str_replace('_', ' ', $tag['note']))];
+            })->all();
+    }
+
+    public function retryBranches(int $biometric, int $source, int $actor): int
+    {
+        $ids = array_column(array_filter($this->branches($biometric, $source), fn ($b) => $b['retry']), 'id');
+        foreach ($ids as $id) {
+            $this->retry($id, $actor);
+        }
+
+        return count($ids);
+    }
+
     /** Whether the page may offer it, without revealing why not. */
     public static function restores(string $serial): bool
     {
@@ -629,7 +837,7 @@ final class FingerprintHttpDelivery
 
         return ['open' => $open, 'state' => $job->state, 'phase' => $tag['phase'] ?? '', 'note' => $tag['note'] ?? null,
             // The terminal reports its user count only after a punch or a change of its own.
-            'punch' => $open && $tag && (in_array($tag['phase'], ['new', 'again', 'clear'], true) || ($tag['phase'] === 'ros' && $age >= 30) || ($tag['phase'] === 'made' && $age >= 45))];
+            'punch' => $open && $tag && ! FingerprintHttpChannel::direct() && (in_array($tag['phase'], ['new', 'again', 'clear'], true) || ($tag['phase'] === 'ros' && $age >= 30) || ($tag['phase'] === 'made' && $age >= 45))];
     }
 
     private function office(Device $device, object $job): ?string

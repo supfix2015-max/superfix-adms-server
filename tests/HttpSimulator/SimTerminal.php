@@ -28,6 +28,9 @@ final class SimTerminal
     public int $hiddenUsers = 0;
     /** As seen on a real UA300: counts are sent only after a punch or a change, and a user list brings every fingerprint too. */
     public bool $sparse = false;
+    /** Reply to a question about one number that is not registered, and whether the number in the question is ignored. */
+    public int $nobody = -10;
+    public bool $ignoresPin = false;
     public bool $due = true;
     public int $batch = 3;
     public string $algorithm = '10';
@@ -203,6 +206,14 @@ final class SimTerminal
             $f[strtoupper(trim($k))] = $v;
         }
         $slot = ($f['PIN'] ?? '').':'.($f['FID'] ?? '');
+        if ($verb === 'DATA QUERY USERINFO' && isset($f['PIN']) && ! $this->ignoresPin) {
+            $lines = isset($this->users[$f['PIN']]) ? [$this->userLine($f['PIN'])] : [];
+            if ($lines && $this->sparse) {
+                $lines = [...$lines, ...array_map(fn ($k) => $this->printLine(...explode(':', (string) $k)), array_filter(array_keys($this->prints), fn ($k) => str_starts_with((string) $k, $f['PIN'].':')))];
+            }
+
+            return $lines ? [0, [['OPERLOG', implode('', $lines)]]] : [$this->nobody, []];
+        }
         if ($verb === 'DATA QUERY USERINFO') {
             $lines = array_map(fn ($pin) => $this->userLine((string) $pin), array_keys($this->users));
 

@@ -100,6 +100,14 @@ final class FingerprintReviewService
         return true;
     }
 
+    /** The office terminal is not in the original roster. A finger enrolled there from the admin page may still be distributed. */
+    private function sourceAllowed(Device $source, int $biometric, string $hash): bool
+    {
+        return $this->registered($source) || ($source->serial_number===EmployeeEnrollment::OFFICE_SERIAL && !$source->trashed()
+            && $this->db()->table(EmployeeEnrollment::TABLE)->where('source_id',$biometric)->where('version_hash',$hash)
+                ->where('device_id',$source->id)->where('state','received')->exists());
+    }
+
     private function existingState(EmployeeBiometric $row, int $targetId, string $hash): ?string
     {
         $existing = EmployeeBiometric::query()->where('device_id', $targetId)
@@ -164,7 +172,7 @@ final class FingerprintReviewService
             }
             if ($fleetName!==null && ($name!==$fleetName || $createUser || $link)) $this->invalid('Employee changed during fleet review.');
             $source = Device::query()->find($row->device_id);
-            if (! $source || ! $this->registered($source)) $this->invalid('The source device is not in the authorized original roster.');
+            if (! $source || ! $this->sourceAllowed($source,(int)$sourceId,$hash)) $this->invalid('The source device is not in the authorized original roster.');
             $targets = $this->targets()->keyBy('id');
             $added = 0;
             foreach (array_unique($targetIds) as $id) {
@@ -323,7 +331,7 @@ final class FingerprintReviewService
         ]);
     }
 
-    private function heldForReview(EmployeeBiometric $row,string $original,string $hash): bool
+    private function heldForReview(EmployeeBiometric $row,string $original,string $hash,array $apart=[]): bool
     {
         $code=(string)$row->employee_code;
         $slot=(string)$row->template_index;
@@ -338,7 +346,7 @@ final class FingerprintReviewService
             ->where('version_hash',$hash)->where('state','rejected')->exists()) return true;
         return EmployeeBiometric::query()->whereIn('employee_code',[$code,$original])
             ->where('template_index',$slot)->where('biometric_type','fingerprint')
-            ->whereIn('device_id',$this->targets()->pluck('id')->all())
+            ->whereIn('device_id',array_diff($this->targets()->pluck('id')->all(),$apart))
             ->where(fn($q)=>$q->where('is_valid',0)->orWhereNull('template_data')
                 ->orWhereRaw(self::HASH_SQL.' <> ?',[$hash]))->exists();
     }
@@ -435,7 +443,7 @@ final class FingerprintReviewService
                 return null;
             }
             $source = Device::query()->find($row->device_id);
-            if (!$source || ($lab ? ($original!==OfficeDelivery::PIN || !$this->officeTestSource($source,$row)) : !$this->registered($source))) {
+            if (!$source || ($lab ? ($original!==OfficeDelivery::PIN || !$this->officeTestSource($source,$row)) : !$this->sourceAllowed($source,(int)$job->source_biometric_id,trim($job->version_hash)))) {
                 $this->setState($job->id,'stale','source_not_registered');
                 return null;
             }
@@ -443,7 +451,10 @@ final class FingerprintReviewService
                 $this->setState($job->id,'conflict','employee_registration_conflict');
                 return null;
             }
-            if (!$lab && $this->heldForReview($row,$original,trim($job->version_hash))) {
+            // Another branch that turned out to hold something else is reported there; it does not stop the others.
+            $apart=$http===null ? [] : $this->rows()->where('source_biometric_id',$job->source_biometric_id)->where('version_hash',$job->version_hash)
+                ->where('target_device_id','<>',$job->target_device_id)->whereIn('state',['conflict','unknown'])->pluck('target_device_id')->all();
+            if (!$lab && $this->heldForReview($row,$original,trim($job->version_hash),$apart)) {
                 $this->setState($job->id,'conflict','identity_or_version_changed');
                 return null;
             }

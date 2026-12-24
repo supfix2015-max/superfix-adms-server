@@ -217,23 +217,40 @@
     @endif
     <hr>
     <h5>Branch distribution</h5>
-    @if($targets)
-        <p>Send the employee record and finger {{ $job->finger }} to {{ count($targets) }} eligible branches. Only recently verified terminals without a known copy or prior decision are listed.</p>
-        <div class="d-flex flex-wrap gap-2 mb-3">
-            @foreach($targets as $id=>$serial)
-            <span class="badge text-bg-light border">{{ $devices->get($id)->name }} · {{ $serial }}</span>
+    @if($progress)
+        @php($left=count(array_filter($progress,fn($b)=>$b['open'])))
+        <p class="mb-2"><strong>{{ count(array_filter($progress,fn($b)=>$b['ok'])) }} / {{ count($progress) }} branches have this finger</strong></p>
+        @if($left)<div data-poll class="small mb-2">{{ $left }} still in progress. Checks every 5 seconds; you can leave this page. Nobody has to punch.</div>@endif
+        <ul class="list-unstyled mb-3">
+            @foreach($progress as $b)
+            <li class="py-1 border-bottom d-flex justify-content-between gap-3"><span>{{ $devices->get($b['device'])?->name }}</span><span class="{{ $b['ok']?'text-success':($b['open']?'':'text-danger') }} text-end">{{ $b['text'] }}</span></li>
             @endforeach
-        </div>
+        </ul>
+        @if(array_filter($progress,fn($b)=>$b['retry']))
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}" class="mb-3">
+            @csrf
+            <input type="hidden" name="job" value="{{ $job->id }}"><input type="hidden" name="confirm" value="1">
+            <button class="btn btn-outline-primary btn-sm" name="action" value="retry_branches">Try the unfinished branches again</button>
+        </form>
+        @endif
+    @endif
+    @if($targets)
+        <p>Send the employee record and finger {{ $job->finger }} to {{ count($targets) }} eligible branches. Existing employees and fingers on a terminal are never replaced.</p>
         <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
             @csrf
             <input type="hidden" name="job" value="{{ $job->id }}">
             <input type="hidden" name="stamp" value="{{ $stamp }}">
-            <label class="d-block mb-3"><input type="checkbox" required name="confirm" value="1"> I reviewed the employee, finger and listed destinations.</label>
-            <button class="btn btn-success" name="action" value="approve">Approve &amp; Sync All Branches</button>
+            <label class="form-label" for="only">Send to</label>
+            <select class="form-select mb-3" name="only" id="only" data-keep>
+                <option value="">All {{ count($targets) }} branches</option>
+                @foreach($targets as $id=>$serial)<option value="{{ $id }}">Only {{ $devices->get($id)->name }} · {{ $serial }}</option>@endforeach
+            </select>
+            <label class="d-block mb-3"><input type="checkbox" required name="confirm" value="1" data-keep> I checked the employee, the finger and where it goes.</label>
+            <button class="btn btn-success" name="action" value="approve">Send to branches</button>
         </form>
-    @elseif($state==='received')
-        <p>{{ $plain ? 'Saved on the server and on this terminal only. Sending it to other branches is not open for HTTP terminals yet.' : 'No additional eligible destinations. Check delivery status, terminal verification and identity conflicts. Refresh when more devices connect.' }}</p>
-    @else
+    @elseif($state==='received' && !$progress)
+        <p>{{ $plain ? 'Saved on the server and on this terminal only. No other branch can receive it at the moment.' : 'No additional eligible destinations. Check delivery status, terminal verification and identity conflicts. Refresh when more devices connect.' }}</p>
+    @elseif($state!=='received')
         <p>Approval becomes available after a successful device reply and a matching fingerprint upload.</p>
     @endif
     @else
@@ -275,7 +292,7 @@
 })();
 </script>
 @endif
-@if($active || ($restore['open'] ?? false))
+@if($active || ($restore['open'] ?? false) || array_filter($progress,fn($b)=>$b['open']))
 <script>
 (() => {
     const url = "?job={{ (int)$job->id }}";
@@ -287,6 +304,11 @@
             const doc = new DOMParser().parseFromString(await response.text(),'text/html');
             const next = doc.getElementById('enrollment-progress');
             if (!next) throw Error();
+            // A choice made while the status refreshes must not jump back.
+            panel.querySelectorAll('[data-keep]').forEach((old, i) => {
+                const now = next.querySelectorAll('[data-keep]')[i];
+                if (now && now.name === old.name) old.type === 'checkbox' ? now.checked = old.checked : now.value = old.value;
+            });
             panel.replaceWith(next);
             if (next.querySelector('[data-poll]')) setTimeout(update,5000);
         } catch {

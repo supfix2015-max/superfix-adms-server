@@ -19,14 +19,21 @@ final class FingerprintHttpChannel
     private const JOBS = 1300000000;
     private const PROBES = 1395000000;
     private const END = 1400000000;
-    public const PHASES = ['ros' => 0, 'pre' => 1, 'usr' => 2, 'fp' => 3, 'rb' => 4];
-    public const STEPS = ['read' => 0, 'roster' => 1, 'empty' => 2];
+    public const PHASES = ['ros' => 0, 'pre' => 1, 'usr' => 2, 'fp' => 3, 'rb' => 4, 'ask' => 5];
+    public const STEPS = ['read' => 0, 'roster' => 1, 'empty' => 2, 'user' => 3];
+    /** Runs above this number are questions of TerminalIdentity. */
+    public const QUESTIONS = 1200000;
 
     public static function mode(): string
     {
         $mode = strtolower(trim((string) config('zkteco.fingerprint_http_mode', 'off')));
 
         return in_array($mode, ['probe', 'deliver'], true) ? $mode : 'off';
+    }
+
+    public static function direct(): bool
+    {
+        return strtolower(trim((string) config('zkteco.fingerprint_http_proof', 'roster'))) === 'direct';
     }
 
     public static function listed(string $serial): bool
@@ -90,7 +97,7 @@ final class FingerprintHttpChannel
         return $ip && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) ? $ip : null;
     }
 
-    /** Fixed reason code when this request may not take part; null when it may. */
+    /** Fixed reason code when this request may not take part; null when it may. In direct mode TerminalIdentity judges the address. */
     public function denial(Request $request, Device $device): ?string
     {
         $serial = (string) $device->serial_number;
@@ -121,6 +128,9 @@ final class FingerprintHttpChannel
         $bound = config('zkteco.fingerprint_review_trusted_sources', []);
         if (array_key_exists($serial, $bound)) {
             return hash_equals((string) $bound[$serial], $ip) ? null : 'source_ip_mismatch';
+        }
+        if (self::direct()) {
+            return null;
         }
         // No fixed address: require one address to have been stable, with no second
         // client recently using the same serial from somewhere else.

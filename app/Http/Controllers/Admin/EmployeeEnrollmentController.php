@@ -25,7 +25,7 @@ final class EmployeeEnrollmentController extends Controller
         $route='admin.biometrics.enrollment';
         if ($request->isMethod('post')) {
             abort_unless($ready,409);
-            $action=$request->validate(['action'=>'required|in:start,resume,approve,add_finger,cancel,restore,office_test,office_cancel','confirm'=>'accepted'])['action'];
+            $action=$request->validate(['action'=>'required|in:start,resume,approve,add_finger,cancel,restore,retry_branches,office_test,office_cancel','confirm'=>'accepted'])['action'];
             try {
                 if ($action==='office_test' || $action==='office_cancel') {
                     abort_unless($terminal,404);
@@ -39,16 +39,21 @@ final class EmployeeEnrollmentController extends Controller
                     return redirect()->route($route);
                 }
                 if ($action==='approve') {
-                    $data=$request->validate(['job'=>'required|integer|min:1','stamp'=>'required|string|size:64']);
-                    $count=$service->approve((int)$data['job'],$actor,$data['stamp']);
+                    $data=$request->validate(['job'=>'required|integer|min:1','stamp'=>'required|string|size:64','only'=>'nullable|integer|min:1']);
+                    $count=$service->approve((int)$data['job'],$actor,$data['stamp'],isset($data['only'])?(int)$data['only']:null);
                     return redirect()->route($route,['job'=>$data['job']])->with('success',
-                        "$count branch decisions recorded. Follow delivery status for holds and acknowledgments.");
+                        "$count branches queued. Follow them below.");
                 }
                 if ($action==='cancel') {
                     $job=(int)$request->validate(['job'=>'required|integer|min:1'])['job'];
                     $service->cancel($job);
                     logger()->info('Enrollment request cancelled',['actor'=>$actor,'job'=>$job]);
                     return redirect()->route($route,['job'=>$job]);
+                }
+                if ($action==='retry_branches') {
+                    $job=$service->jobs()->where('id',$request->validate(['job'=>'required|integer|min:1'])['job'])->where('state','received')->firstOrFail();
+                    $n=app(FingerprintHttpDelivery::class)->retryBranches((int)$job->source_id,(int)$job->device_id,$actor);
+                    return redirect()->route($route,['job'=>$job->id])->with('success',"$n branches queued again.");
                 }
                 if ($action==='restore') {
                     $job=$service->jobs()->where('id',$request->validate(['job'=>'required|integer|min:1'])['job'])->where('state','received')->firstOrFail();
@@ -105,7 +110,8 @@ final class EmployeeEnrollmentController extends Controller
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
         $restore=$state==='received' && $job->source_id && FingerprintHttpDelivery::restores($job->serial)
             ? app(FingerprintHttpDelivery::class)->restoreStatus((int)$job->source_id,(int)$job->device_id) : null;
-        return response()->view('admin.biometrics.enrollment',compact('lookup','person','plain','testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp','restore'))
+        $progress=$state==='received' && $job->source_id ? app(FingerprintHttpDelivery::class)->branches((int)$job->source_id,(int)$job->device_id) : [];
+        return response()->view('admin.biometrics.enrollment',compact('lookup','person','plain','testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp','restore','progress'))
             ->header('Cache-Control','private, no-store');
     }
 }

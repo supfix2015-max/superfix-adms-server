@@ -336,13 +336,12 @@ final class EmployeeEnrollment
 
     public function destinations(object $job,$devices): array
     {
-        if (!$this->review->ready() || $job->state!=='received' || !$job->source_id || !config('zkteco.fingerprint_review_dispatch')
-            || !$this->matches($job)) return [];
+        if (!$this->review->ready() || $job->state!=='received' || !$job->source_id || !$this->known($job)) return [];
         $source=EmployeeBiometric::query()->find($job->source_id);
         if (!$source || $source->is_valid===false || (int)$source->device_id!==(int)$job->device_id || (string)$source->employee_code!==$job->badge
             || (string)$source->template_index!==(string)$job->finger || $source->biometric_type!=='fingerprint'
             || !hash_equals($job->version_hash,strtoupper(hash('sha256',(string)$source->template_data)))
-            || $devices->firstWhere('id',$job->device_id)?->serial_number!==$job->serial) return [];
+            || $this->sources($devices)->firstWhere('id',$job->device_id)?->serial_number!==$job->serial) return [];
         $saved=FingerprintReport::load();
         $key=$job->badge.':'.$job->finger;
         if (FingerprintApproval::disputed($saved,$key)) return [];
@@ -352,7 +351,7 @@ final class EmployeeEnrollment
             ->where('template_index',(string)$job->finger)->pluck('device_id')->all();
         $targets=[];
         foreach ($devices as $device) {
-            if ((int)$device->id===(int)$job->device_id || $this->connection($device)!=='https'
+            if ((int)$device->id===(int)$job->device_id || !$this->reaches($device)
                 || isset($saved['slots'][$key][$device->id]) || in_array($device->id,$prior) || in_array($device->id,$existing)) continue;
             $scan=app(FingerprintScan::class)->state($device);
             if (isset($scan['reported'][$key]) || isset($scan['seen'][$key]) || $this->busy($device)) continue;
@@ -363,21 +362,33 @@ final class EmployeeEnrollment
         return $targets;
     }
 
+    /** Verified encrypted terminals as before; HTTP terminals only when delivery is switched on for them. */
+    private function reaches(Device $d): bool
+    {
+        return match ($this->connection($d)) {
+            'https'=>(bool)config('zkteco.fingerprint_review_dispatch'),
+            'http'=>FingerprintHttpDelivery::delivers((string)$d->serial_number),
+            default=>false,
+        };
+    }
+
     public function stamp(int $actor,object $job,array $targets): string
     {
         return FingerprintApproval::stamp($actor,'enroll-sync',[$job->id,$job->badge,$job->employee_name,
             $job->finger,$job->source_id,$job->version_hash,$targets]);
     }
 
-    public function approve(int $id,int $actor,string $stamp): int
+    public function approve(int $id,int $actor,string $stamp,?int $only=null): int
     {
-        return $this->db()->transaction(function () use ($id,$actor,$stamp) {
+        return $this->db()->transaction(function () use ($id,$actor,$stamp,$only) {
             $job=$this->jobs()->where('id',$id)->lockForUpdate()->firstOrFail();
             Device::query()->whereIn('serial_number',config('zkteco.enrollment_serials',[]))
                 ->orderBy('id')->lockForUpdate()->get(['id']);
             $targets=$this->destinations($job,$this->review->targets());
             $this->check($targets && hash_equals($this->stamp($actor,$job,$targets),$stamp),
                 'The fingerprint or eligible branches changed. Review the refreshed list.');
+            if ($only!==null) $targets=array_intersect_key($targets,[$only=>1]);
+            $this->check((bool)$targets,'Choose one of the listed branches.');
             $count=$this->review->decide((int)$job->source_id,$job->version_hash,'approve',array_keys($targets),
                 true,$actor,$job->badge,null,true);
             $this->check($count>0,'No new deliveries. Review delivery status.');

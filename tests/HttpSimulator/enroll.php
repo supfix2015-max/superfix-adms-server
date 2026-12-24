@@ -83,7 +83,7 @@ $stored = EmployeeBiometric::query()->where('device_id', $f->id[F::DST])->where(
 $ok($j->state === 'received' && $stored && trim($j->version_hash) === strtoupper(hash('sha256', $dst->prints['990010:7'])), 'fingerprint stored and tied to the request');
 $ok($dst->poll() === null && $dst->users === $before[0], 'nothing further is sent; names and privileges unchanged');
 $p = $page();
-$ok(str_contains($p->text, 'Fingerprint received and acknowledged') && str_contains($p->text, 'on this terminal only') && ! str_contains($p->text, 'Approve & Sync All Branches'), 'page shows the result and does not offer distribution');
+$ok(str_contains($p->text, 'Fingerprint received and acknowledged') && str_contains($p->text, 'on this terminal only') && ! str_contains($p->text, 'Send to branches'), 'page shows the result and does not offer distribution');
 $ok((int) $f->db->selectOne('SELECT COUNT(*) c FROM adms.fingerprint_sync_reviews')->c === 0, 'no delivery job was created');
 
 echo "\n[3] Refusals before anything is sent\n";

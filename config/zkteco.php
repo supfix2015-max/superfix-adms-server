@@ -75,6 +75,9 @@ return [
     'fingerprint_http_mode' => (string) env('ZKTECO_FINGERPRINT_HTTP_MODE', 'off'),
     'fingerprint_http_serials' => array_values(array_filter(array_map('trim', explode(',', (string) env('ZKTECO_FINGERPRINT_HTTP_SERIALS', ''))))),
     'fingerprint_http_not_before' => (string) env('ZKTECO_FINGERPRINT_HTTP_NOT_BEFORE', ''),
+    // roster: absence is proven from the complete user list and the reported counts, which need a punch.
+    // direct: the terminal is asked about one number, after its address answered for a known fingerprint.
+    'fingerprint_http_proof' => (string) env('ZKTECO_FINGERPRINT_HTTP_PROOF', 'roster'),
     'fingerprint_http_ip_stable_minutes' => (int) env('ZKTECO_FINGERPRINT_HTTP_IP_STABLE_MINUTES', 10),
     // Registry telemetry only. Never use these addresses to authorize commands.
     'registry_proxies' => array_values(array_filter(array_map('trim',explode(',',(string)env('ZKTECO_REGISTRY_PROXIES',''))),
