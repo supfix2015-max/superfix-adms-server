@@ -78,7 +78,7 @@ final class TerminalRoster
         }
         $this->change($device, function (&$s) use ($owner, $ip, $counts, $expected) {
             $s = ['owner' => $owner, 'ip' => hash_hmac('sha256', $ip, (string) config('app.key')), 'started' => time(), 'last' => 0,
-                'users' => $counts['users'], 'prints' => $counts['prints'], 'ack' => null, 'seen' => [], 'watch' => $expected,
+                'users' => $counts['users'], 'prints' => $counts['prints'], 'ack' => null, 'seen' => [], 'fingers' => [], 'watch' => $expected,
                 'found' => [], 'proved' => null];
         });
     }
@@ -100,7 +100,7 @@ final class TerminalRoster
             || ! in_array($table, ['USERINFO', 'OPERLOG', ''], true) || ! $this->sameSource($s, FingerprintHttpChannel::sourceIp($request))) {
             return null;
         }
-        $users = [];
+        $users = $fingers = [];
         $only = true;
         foreach (preg_split('/\r?\n/', $body) as $line) {
             if (trim($line) === '') {
@@ -109,19 +109,24 @@ final class TerminalRoster
             if (! preg_match($table === 'USERINFO' ? '/^\s*(?:USER\s+)?PIN\s*=\s*([^\t&]+)/i' : '/^\s*USER\s+PIN\s*=\s*([^\t&]+)/i', $line, $m)
                 || preg_match('/(?:^|\t)\s*(?:TMP|Content|FID)\s*=/i', $line)) {
                 $only = false;
+                // Some firmware answers a user list with every fingerprint as well. Only the slot is noted here.
+                if (preg_match('/^\s*FP\s+PIN\s*=\s*([^\t&]+)\t.*?\bFID\s*=\s*(\d)\b/i', $line, $fp)) {
+                    $fingers[self::digest($fp[1]).':'.$fp[2]] = 1;
+                }
                 continue;
             }
             preg_match('/\tName\s*=\s*([^\t]*)/i', $line, $name);
             preg_match('/\t(?:Pri|Privilege)\s*=\s*(\d+)/i', $line, $pri);
             $users[self::digest($m[1])] = [trim($name[1] ?? ''), (int) ($pri[1] ?? 0)];
         }
-        if (! $users) {
+        if (! $users && ! $fingers) {
             return null;
         }
-        $this->change($device, function (&$s) use ($users) {
+        $this->change($device, function (&$s) use ($users, $fingers) {
             if (! $s || $s['proved'] !== null) {
                 return;
             }
+            $s['fingers'] += $fingers;
             foreach ($users as $digest => [$name, $pri]) {
                 $s['seen'][$digest] = 1;
                 if (array_key_exists($digest, $s['watch'])) {
@@ -131,7 +136,7 @@ final class TerminalRoster
             $s['last'] = time();
         });
 
-        return $only ? count($users) : null;
+        return $only && $users ? count($users) : null;
     }
 
     public function acknowledge(Device $device, string $owner, string $code): void
@@ -179,14 +184,29 @@ final class TerminalRoster
         return isset($s['seen'][$digest]) ? $s['found'][$digest] ?? ['same' => false, 'privileged' => true] : null;
     }
 
-    /** Share of the numbers this terminal is already known to hold that it could name. */
-    public function recognised(array $s, iterable $pins): float
+    /** True = proven empty, false = occupied, null = the terminal did not name every fingerprint it reported. */
+    public function slotFree(array $s, string $pin, int|string $finger): ?bool
+    {
+        if (isset($s['fingers'][self::digest($pin).':'.$finger])) {
+            return false;
+        }
+
+        return $s['proved'] !== null && count($s['fingers']) === $s['prints'] ? true : null;
+    }
+
+    /**
+     * Is this the terminal we know? It has to name four of five numbers known to be on it. One missing number is
+     * accepted on a small terminal, where a single deleted user would already be more than a fifth.
+     */
+    public function recognised(array $s, iterable $pins): bool
     {
         $known = [];
         foreach ($pins as $pin) {
             $known[self::digest((string) $pin)] = 1;
         }
 
-        return $known ? count(array_intersect_key($known, $s['seen'])) / count($known) : 0.0;
+        $named = count(array_intersect_key($known, $s['seen']));
+
+        return $named > 0 && count($known) - $named <= max(1, intdiv(count($known), 5));
     }
 }

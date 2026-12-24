@@ -100,6 +100,11 @@ final class EmployeeEnrollment
             ->whereIn('state',EnrollmentProtocol::ACTIVE)->where('created_epoch','>',time()-EnrollmentProtocol::TTL);
     }
 
+    public function occupied(Device $d): bool
+    {
+        return $this->active($d)->exists();
+    }
+
     private function vacant(string $code,?int $finger=null): bool
     {
         $records=EmployeeBiometric::query()->where('employee_code',$code)->where('biometric_type','fingerprint');

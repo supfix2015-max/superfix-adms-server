@@ -23,7 +23,7 @@ use Illuminate\Validation\ValidationException;
  */
 final class FingerprintHttpDelivery
 {
-    private const TAG = '/^http:([a-z]+)(\+?):([1-3]):([ufx]):([no])(?::([A-Za-z0-9_-]{1,40}))?$/D';
+    private const TAG = '/^http:([a-z]+)(\+?):([1-3]):([ufx]):([nor])(?::([A-Za-z0-9_-]{1,40}))?$/D';
     public const MAX_ATTEMPTS = 3;
     private const TIMEOUT = 300;
     /** How long a proof may be used, and how long contradicting uploads are awaited before using it. */
@@ -159,7 +159,7 @@ final class FingerprintHttpDelivery
         if ($tag['phase'] === 'verify') {
             return $this->send($job, 'rb', "DATA QUERY FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}");
         }
-        if ($tag['kind'] === 'o') {
+        if ($tag['kind'] !== 'n') {
             return $this->office($locked, $job);
         }
         $next = $this->review->next($locked, null, false, (int) $job->id, $this->command(...));
@@ -240,7 +240,8 @@ final class FingerprintHttpDelivery
                 $known[] = explode(':', (string) $key, 2)[0];
             }
         }
-        if ($this->roster->recognised($s, $known) < 0.8) {
+        // The person being delivered says nothing about which terminal this is.
+        if (! $this->roster->recognised($s, array_filter($known, fn ($pin) => (string) $pin !== (string) $job->employee_code))) {
             $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'recipient_not_recognised']);
 
             return;
@@ -269,6 +270,10 @@ final class FingerprintHttpDelivery
      */
     private function slot(Device $device, object $job, int $prints): array
     {
+        // Firmware that sends every fingerprint along with the user list has already shown what is missing.
+        if ($this->roster->slotFree($this->roster->state($device), (string) $job->employee_code, $job->finger_slot) === true) {
+            return ['pending_fp', null];
+        }
         $scan = app(FingerprintScan::class)->state($device);
         $slots = ($scan['reported'] ?? []) + ($scan['seen'] ?? []);
         $key = $job->employee_code.':'.$job->finger_slot;
@@ -555,9 +560,91 @@ final class FingerprintHttpDelivery
             && app(OfficeFingerprintInbox::class)->approved((int) $row->id, strtoupper(hash('sha256', (string) $row->template_data)));
     }
 
+    /**
+     * Puts a stored fingerprint back on the terminal it came from, for a person who is in the directory.
+     * Same proofs as any delivery: nothing is sent over an existing user or an occupied slot.
+     */
+    public function queueRestore(int $biometric, int $actor): int
+    {
+        $this->require($actor > 0 && $this->review->ready(), 'Delivery unavailable.');
+        $this->requireUnlocked(EmployeeEnrollment::OFFICE_SERIAL);
+
+        return DB::connection('sqlsrv')->transaction(function () use ($biometric, $actor) {
+            $device = Device::query()->where('serial_number', EmployeeEnrollment::OFFICE_SERIAL)->lockForUpdate()->limit(2)->get();
+            $this->require($device->count() === 1 && $device->first()->status === Device::STATUS_ACTIVE, 'Office terminal is not active.');
+            $device = $device->first();
+            $row = EmployeeBiometric::query()->whereKey($biometric)->lockForUpdate()->first();
+            $name = $row ? $this->restorable($row, $device) : null;
+            $this->require($name !== null, 'This fingerprint cannot be sent back: check the employee record and the stored copy.');
+            $this->require(! $this->rows()->where('target_device_id', $device->id)->whereIn('state', self::OPEN)->exists(), 'Another delivery is open on this terminal.');
+            $this->require(! app(EmployeeEnrollment::class)->occupied($device), 'An enrollment is open on this terminal.');
+            $hash = strtoupper(hash('sha256', (string) $row->template_data));
+            $values = ['employee_code' => (string) $row->employee_code, 'user_name' => $name, 'finger_slot' => (int) $row->template_index,
+                'approved_by' => $actor, 'state' => 'pending_user', 'updated_at' => now('UTC')];
+            $old = $this->rows()->where('source_biometric_id', $row->id)->where('version_hash', $hash)->where('target_device_id', $device->id)->lockForUpdate()->first();
+            if ($old) {
+                // The next attempt number keeps late replies of the previous run from being taken for this one.
+                $attempt = (self::tag($old->last_result)['attempt'] ?? 0) % self::MAX_ATTEMPTS + 1;
+                $this->rows()->where('id', $old->id)->update($values + ['last_result' => "http:again:$attempt:u:r"]);
+                $id = (int) $old->id;
+            } else {
+                $id = (int) $this->rows()->insertGetId($values + ['source_biometric_id' => $row->id, 'version_hash' => $hash, 'source_device_id' => $device->id,
+                    'target_device_id' => $device->id, 'target_serial' => $device->serial_number, 'last_result' => 'http:new:1:u:r', 'created_at' => now('UTC')]);
+            }
+            TerminalRegistry::audit($device->serial_number, 'fp_http_restore', "job $id", $actor);
+
+            return $id;
+        });
+    }
+
+    /** The directory name to send, or null when this copy must not go back. */
+    private function restorable(EmployeeBiometric $row, Device $device): ?string
+    {
+        if ((int) $row->device_id !== (int) $device->id || $row->biometric_type !== 'fingerprint' || $row->is_valid === false || ! $row->template_data
+            || ! preg_match('/^[1-9]\d{0,23}$/D', (string) $row->employee_code) || ! preg_match('/^[0-9]$/D', (string) $row->template_index)) {
+            return null;
+        }
+        $person = app(EmployeeEnrollment::class)->lookup((string) $row->employee_code);
+
+        return $person && $person['issue'] === '' ? $person['label'] : null;
+    }
+
+    /** Whether the page may offer it, without revealing why not. */
+    public static function restores(string $serial): bool
+    {
+        return $serial === EmployeeEnrollment::OFFICE_SERIAL && FingerprintHttpChannel::mode() === 'deliver'
+            && FingerprintHttpChannel::listed($serial) && self::notBefore() !== null;
+    }
+
+    /** Progress for the page: what is happening and whether a punch is needed for it to continue. */
+    public function restoreStatus(int $biometric, int $device): array
+    {
+        $job = $this->rows()->where('source_biometric_id', $biometric)->where('target_device_id', $device)->orderByDesc('id')->first();
+        if (! $job) {
+            return ['open' => false, 'state' => null, 'phase' => '', 'note' => null, 'punch' => false];
+        }
+        $tag = self::tag($job->last_result);
+        $open = in_array($job->state, self::OPEN, true);
+        $age = time() - strtotime($job->updated_at.' UTC');
+
+        return ['open' => $open, 'state' => $job->state, 'phase' => $tag['phase'] ?? '', 'note' => $tag['note'] ?? null,
+            // The terminal reports its user count only after a punch or a change of its own.
+            'punch' => $open && $tag && (in_array($tag['phase'], ['new', 'again', 'clear'], true) || ($tag['phase'] === 'ros' && $age >= 30) || ($tag['phase'] === 'made' && $age >= 45))];
+    }
+
     private function office(Device $device, object $job): ?string
     {
         $row = EmployeeBiometric::query()->whereKey($job->source_biometric_id)->lockForUpdate()->first();
+        if (self::tag($job->last_result)['kind'] === 'r') {
+            if (! $row || $device->serial_number !== EmployeeEnrollment::OFFICE_SERIAL || (string) $row->employee_code !== (string) $job->employee_code
+                || $this->restorable($row, $device) !== $job->user_name || ! hash_equals(trim($job->version_hash), strtoupper(hash('sha256', (string) $row->template_data)))) {
+                $this->save($job, 'stale', ['phase' => 'blocked', 'note' => 'stored_copy_or_person_changed']);
+
+                return null;
+            }
+
+            return $this->command($job, $row, $device, $device);
+        }
         $pin = (string) $job->employee_code;
         $safe = $device->serial_number === EmployeeEnrollment::OFFICE_SERIAL && $row && $this->officeSource($row, $device)
             && hash_equals(trim($job->version_hash), strtoupper(hash('sha256', (string) $row->template_data)))

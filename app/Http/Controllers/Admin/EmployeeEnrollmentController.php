@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\EmployeeEnrollment;
 use App\Services\EnrollmentProtocol;
 use App\Services\OfficeEnrollmentTest;
+use App\Services\FingerprintHttpDelivery;
 use App\Services\FingerprintReviewService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -24,7 +25,7 @@ final class EmployeeEnrollmentController extends Controller
         $route='admin.biometrics.enrollment';
         if ($request->isMethod('post')) {
             abort_unless($ready,409);
-            $action=$request->validate(['action'=>'required|in:start,resume,approve,add_finger,cancel,office_test,office_cancel','confirm'=>'accepted'])['action'];
+            $action=$request->validate(['action'=>'required|in:start,resume,approve,add_finger,cancel,restore,office_test,office_cancel','confirm'=>'accepted'])['action'];
             try {
                 if ($action==='office_test' || $action==='office_cancel') {
                     abort_unless($terminal,404);
@@ -48,6 +49,11 @@ final class EmployeeEnrollmentController extends Controller
                     $service->cancel($job);
                     logger()->info('Enrollment request cancelled',['actor'=>$actor,'job'=>$job]);
                     return redirect()->route($route,['job'=>$job]);
+                }
+                if ($action==='restore') {
+                    $job=$service->jobs()->where('id',$request->validate(['job'=>'required|integer|min:1'])['job'])->where('state','received')->firstOrFail();
+                    app(FingerprintHttpDelivery::class)->queueRestore((int)$job->source_id,$actor);
+                    return redirect()->route($route,['job'=>$job->id])->with('success','Queued. Follow the steps below at the terminal.');
                 }
                 if ($action==='add_finger') {
                     $data=$request->validate(['badge'=>['required','string','regex:/^[1-9][0-9]{0,23}$/D'],'person'=>'required|string|max:40',
@@ -97,7 +103,9 @@ final class EmployeeEnrollmentController extends Controller
         $plain=(bool)config('zkteco.enrollment_http',false);
         $targets=$job?$service->destinations($job,$branches):[];
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
-        return response()->view('admin.biometrics.enrollment',compact('lookup','person','plain','testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
+        $restore=$state==='received' && $job->source_id && FingerprintHttpDelivery::restores($job->serial)
+            ? app(FingerprintHttpDelivery::class)->restoreStatus((int)$job->source_id,(int)$job->device_id) : null;
+        return response()->view('admin.biometrics.enrollment',compact('lookup','person','plain','testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp','restore'))
             ->header('Cache-Control','private, no-store');
     }
 }

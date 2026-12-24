@@ -189,6 +189,32 @@
             <button class="btn btn-outline-primary" name="action" value="resume">Resume registration</button>
         </form>
     @endif
+    @if($restore)
+    @php($steps=['new'=>'Waiting for the terminal','again'=>'Waiting for the terminal','ros'=>'Reading the user list','proved'=>'The employee is not on the terminal','pre'=>'Checking the empty finger slot','clear'=>'The slot is empty','usr'=>'Adding the employee','made'=>'Employee added','fp'=>'Sending the fingerprint','verify'=>'Sent · reading it back','rb'=>'Sent · reading it back'])
+    <hr>
+    <h5>Send this fingerprint back to the terminal</h5>
+    @if($restore['state'])
+    <div role="status" class="alert {{ $restore['open']?'alert-info':(in_array($restore['state'],['done','already_present'],true)?'alert-success':'alert-warning') }}">
+        @if($restore['open'])
+            {{ $steps[$restore['phase']] ?? $restore['phase'] }}
+            @if($restore['punch'])<div class="fw-bold mt-1">Put a finger this terminal already knows on the scanner now. It reports its user count only after a punch.</div>@endif
+            <div data-poll class="small">Checks every 5 seconds. This takes a few minutes.</div>
+        @elseif($restore['state']==='done') Written and read back: the terminal holds exactly the stored fingerprint. Now punch with that finger.
+        @elseif($restore['state']==='already_present') The terminal already has this fingerprint. Nothing was sent.
+        @else Not completed · {{ $restore['state'] }} · {{ $restore['phase'] }}{{ $restore['note'] ? ' · '.$restore['note'] : '' }}
+        @endif
+    </div>
+    @endif
+    @if(!$restore['open'])
+    <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+        @csrf
+        <input type="hidden" name="job" value="{{ $job->id }}">
+        <label class="d-block mb-2"><input type="checkbox" name="confirm" value="1" required> {{ $job->badge }} was deleted from {{ $devices->get($job->device_id)?->name }}, and I am standing at it.</label>
+        <button class="btn btn-primary" name="action" value="restore">Send it back</button>
+        <p class="small mt-2 mb-0">Adds only this employee and this finger. If the number or the slot is in use, nothing is sent.</p>
+    </form>
+    @endif
+    @endif
     <hr>
     <h5>Branch distribution</h5>
     @if($targets)
@@ -249,7 +275,7 @@
 })();
 </script>
 @endif
-@if($active)
+@if($active || ($restore['open'] ?? false))
 <script>
 (() => {
     const url = "?job={{ (int)$job->id }}";

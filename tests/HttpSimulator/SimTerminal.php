@@ -26,6 +26,9 @@ final class SimTerminal
     public ?int $queryError = null;
     public bool $reportsCounts = true;
     public int $hiddenUsers = 0;
+    /** As seen on a real UA300: counts are sent only after a punch or a change, and a user list brings every fingerprint too. */
+    public bool $sparse = false;
+    public bool $due = true;
     public int $batch = 3;
     public string $algorithm = '10';
     public string $firmware = 'Ver 8.0.4.3-sim';
@@ -89,6 +92,8 @@ final class SimTerminal
 
     public function punch(string $pin, string $time): array
     {
+        $this->due = true;
+
         return $this->http('POST', '/iclock/cdata?'.$this->query(['table' => 'ATTLOG', 'Stamp' => '9999']), "$pin\t$time\t0\t1\t0\t0\t0\n");
     }
 
@@ -127,7 +132,8 @@ final class SimTerminal
     /** One heartbeat: fetch at most one command, run it, upload, acknowledge. Returns the command or null. */
     public function poll(): ?string
     {
-        $r = $this->http('GET', '/iclock/getrequest?'.$this->query($this->reportsCounts ? ['INFO' => $this->info()] : []));
+        $r = $this->http('GET', '/iclock/getrequest?'.$this->query($this->reportsCounts && (! $this->sparse || $this->due) ? ['INFO' => $this->info()] : []));
+        $this->due = false;
         if ($r['status'] !== 200) {
             throw new \RuntimeException("Poll refused with {$r['status']}: ".substr(trim(strip_tags($r['body'])), 0, 80));
         }
@@ -200,6 +206,10 @@ final class SimTerminal
         if ($verb === 'DATA QUERY USERINFO') {
             $lines = array_map(fn ($pin) => $this->userLine((string) $pin), array_keys($this->users));
 
+            if ($this->sparse) {
+                $lines = [...$lines, ...array_map(fn ($k) => $this->printLine(...explode(':', (string) $k)), array_keys($this->prints))];
+            }
+
             return [0, array_map(fn ($b) => ['OPERLOG', implode('', $b)], array_chunk($lines, $this->batch))];
         }
         if ($verb === 'DATA QUERY FINGERTMP') {
@@ -225,12 +235,14 @@ final class SimTerminal
             return [0, [['OPERLOG', $this->printLine($f['PIN'], $f['FID'])]]];
         }
         if ($verb === 'DATA UPDATE USERINFO') {
+            $this->due = true;
             $this->writes[] = ['USERINFO', $f['PIN'], isset($this->users[$f['PIN']])];
             $this->users[$f['PIN']] = ['name' => $f['NAME'], 'pri' => (int) $f['PRI']];
 
             return [0, []];
         }
         if ($verb === 'DATA UPDATE FINGERTMP') {
+            $this->due = true;
             $this->writes[] = ['FINGERTMP', $slot, isset($this->prints[$slot])];
             if ($this->push === 'reject' || ! isset($this->users[$f['PIN']]) || (int) $f['SIZE'] !== strlen($f['TMP'])) {
                 return [-9, []];
