@@ -6,6 +6,7 @@ use App\Models\Device;
 use App\Models\Employee;
 use App\Models\EmployeeBiometric;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -274,8 +275,18 @@ final class FingerprintHttpDelivery
         if (in_array($tag['phase'], ['ask', 'ctl', 'chk'], true)) {
             return $this->answered($device, $job, $since);
         }
-        if ($tag['phase'] === 'pre' && ! $tag['acked'] && $since >= self::TIMEOUT && FingerprintHttpChannel::direct()) {
-            $this->again($job, 'no_reply_pre');
+        if (in_array($tag['phase'], ['pre', 'fct', 'fck'], true) && FingerprintHttpChannel::direct()) {
+            $c = $this->control($device);
+            if ($tag['phase'] === 'fct' && $c && $c['owner'] === self::owner($job) && $c['seen']) {
+                $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => 'sound']);
+            } elseif ($tag['phase'] !== 'fct' && $tag['acked'] && $since >= ($tag['note'] === 'quiet' ? self::SETTLE : self::PAUSE)) {
+                // "0" and no fingerprint: empty, or a lost message. A known finger has to arrive before the second question counts.
+                $this->save($job, $tag['user'] === 'f' ? 'pending_fp' : 'pending_user', ['phase' => $tag['phase'] === 'pre' && $tag['note'] === 'quiet' ? 'still' : 'clear']);
+            } elseif ($since < self::TIMEOUT) {
+                return true;
+            } else {
+                $this->again($job, 'no_reply_'.$tag['phase']);
+            }
 
             return false;
         }
@@ -289,7 +300,7 @@ final class FingerprintHttpDelivery
 
             return $verdict === 'waiting';
         }
-        if ($tag['acked'] && $tag['phase'] === 'pre' && $since >= (FingerprintHttpChannel::direct() ? self::PAUSE : self::SETTLE)) {
+        if ($tag['acked'] && $tag['phase'] === 'pre' && $since >= self::SETTLE) {
             // Nothing contradicted the proof already held. The silence itself proves nothing.
             $this->save($job, $tag['user'] === 'u' ? 'pending_user' : 'pending_fp', ['phase' => 'clear']);
 
@@ -302,6 +313,11 @@ final class FingerprintHttpDelivery
         }
 
         return true;
+    }
+
+    private function control(Device $device): ?array
+    {
+        return Cache::store('file')->get('fp-http-finger:'.$device->id);
     }
 
     /** Direct mode: what the terminal said about this one number. True while the answer is outstanding. */
@@ -466,6 +482,31 @@ final class FingerprintHttpDelivery
                 return $this->send($job, 'chk', $this->question->open($target, self::owner($job), (string) $job->employee_code, (string) $job->user_name));
             }
 
+            if ($tag['phase'] === 'still') {
+                $own = $job->employee_code.':'.$job->finger_slot;
+                if (isset(FingerprintReport::load()['slots'][$own][$target->id]) && ! EmployeeBiometric::query()->where('biometric_type', 'fingerprint')
+                    ->where('device_id', $target->id)->where('employee_code', $job->employee_code)->where('template_index', $job->finger_slot)->exists()) {
+                    // The comparison found a fingerprint here that this server has never received: silence is no proof that it is gone.
+                    $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'finger_known_but_not_sent']);
+
+                    return null;
+                }
+                $slots = array_diff(array_column($this->identity->known($target), 'slot'), [$own]);
+                if (! $slots) {
+                    $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'terminal_cannot_show_empty_finger']);
+
+                    return null;
+                }
+                $slot = $slots[array_rand($slots)];
+                Cache::store('file')->put('fp-http-finger:'.$target->id, ['owner' => self::owner($job), 'slot' => $slot, 'seen' => false], 1800);
+                [$pin, $fid] = explode(':', $slot);
+
+                return $this->send($job, 'fct', "DATA QUERY FINGERTMP PIN=$pin\tFID=$fid");
+            }
+            if ($tag['phase'] === 'sound') {
+                return $this->send($job, 'fck', "DATA QUERY FINGERTMP PIN={$job->employee_code}\tFID={$job->finger_slot}");
+            }
+
             return $this->step($job, $row, $tag);
         }
         if (in_array($tag['phase'], ['new', 'again'], true)) {
@@ -602,17 +643,32 @@ final class FingerprintHttpDelivery
                 || ! $this->roster->sameSource($roster, FingerprintHttpChannel::sourceIp($request)))) {
                 return true;
             }
-            if ($direct && $phase === 'pre' && $code === '0') {
-                // The reply for a finger that exists: its upload decides. Without one this is a lost message, not an empty slot.
+            if ($phase === 'fct') {
+                // Only the fingerprint itself counts. A clear "no" means that this one is gone: start over with another.
+                if ($code !== '0') {
+                    $this->again($job, 'control_not_answered');
+                }
+
                 return true;
             }
             $known = $direct ? TerminalAnswers::result($device) : FingerprintHttpProbe::result((string) $device->serial_number);
             // Without that person, and without that finger of a person who is there: firmware may say it differently.
             $empty = array_map('strval', array_filter([$known['empty'] ?? null, $known['slot'] ?? null], fn ($c) => $c !== null));
+            if (in_array($phase, ['pre', 'fck'], true) && $direct && ($code === '0' || in_array($code, $empty, true))) {
+                // An absent number and an empty finger of somebody who is there have their own replies on some terminals.
+                // "0" is also the reply for a finger that exists: its upload decides, and a "0" that was not expected proves nothing.
+                if ($code === ($tag['user'] === 'u' ? $known['empty'] ?? null : $known['slot'] ?? $known['empty'] ?? null)) {
+                    $this->save($job, 'sent_fp', ['acked' => true] + ($code === '0' ? ['note' => 'quiet'] : []));
+                } elseif ($code !== '0') {
+                    $this->again($job, 'contradicting_slot_reply');
+                }
+
+                return true;
+            }
             match (true) {
                 $phase === 'ros' => $this->roster->acknowledge($device, self::owner($job), $code),
-                $phase === 'pre' && in_array($code, $empty, true), $phase === 'rb' && $code === '0' => $this->save($job, 'sent_fp', ['acked' => true]),
-                $phase === 'pre' => $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'unexpected_slot_reply_'.$code]),
+                in_array($phase, ['pre', 'fck'], true) && in_array($code, $empty, true), $phase === 'rb' && $code === '0' => $this->save($job, 'sent_fp', ['acked' => true]),
+                in_array($phase, ['pre', 'fck'], true) => $this->save($job, 'failed', ['phase' => 'noproof', 'note' => 'unexpected_slot_reply_'.$code]),
                 $phase === 'rb' => $this->save($job, 'unknown', ['phase' => 'unread', 'note' => 'read_back_return_'.$code]),
                 $code !== '0' => $this->save($job, 'failed', ['phase' => 'rejected', 'note' => $phase.'_return_'.$code]),
                 default => $this->save($job, 'pending_fp', ['phase' => $phase === 'usr' ? 'made' : 'verify']),
@@ -635,6 +691,13 @@ final class FingerprintHttpDelivery
                 return;
             }
             $this->answers->observe($device, $rows);
+            if (($c = $this->control($device)) && ! $c['seen']) {
+                foreach ($rows as $row) {
+                    if ($row['biometric_type'] === 'fingerprint' && ! empty($row['template_data']) && $row['employee_code'].':'.$row['template_index'] === $c['slot']) {
+                        Cache::store('file')->put('fp-http-finger:'.$device->id, ['seen' => true] + $c, 1800);
+                    }
+                }
+            }
         } else {
             $this->probe->observe($device, $rows);
         }
@@ -814,7 +877,7 @@ final class FingerprintHttpDelivery
     /** One line per branch for a finger: ['id', 'device', 'open', 'ok', 'retry', 'text']. */
     public function branches(int $biometric, int $source): array
     {
-        $steps = ['ask' => 'Checking the employee', 'quiet' => 'Checking the employee', 'ctl' => 'Checking the employee', 'heard' => 'Checking the employee', 'chk' => 'Checking the employee', 'proved' => 'Checking the finger', 'pre' => 'Checking the finger', 'clear' => 'Ready to write',
+        $steps = ['ask' => 'Checking the employee', 'quiet' => 'Checking the employee', 'ctl' => 'Checking the employee', 'heard' => 'Checking the employee', 'chk' => 'Checking the employee', 'proved' => 'Checking the finger', 'pre' => 'Checking the finger', 'still' => 'Checking the finger', 'fct' => 'Checking the finger', 'sound' => 'Checking the finger', 'fck' => 'Checking the finger', 'clear' => 'Ready to write',
             'usr' => 'Adding the employee', 'made' => 'Sending the fingerprint', 'fp' => 'Sending the fingerprint', 'verify' => 'Reading it back', 'rb' => 'Reading it back'];
         $ends = ['done' => 'Done · read back and identical', 'already_present' => 'Already there', 'conflict' => 'Held · something else is stored there', 'rejected' => 'Rejected'];
 

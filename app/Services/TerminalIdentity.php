@@ -125,12 +125,14 @@ final class TerminalIdentity
                         continue;
                     }
                     unset($s['open'][$run]);
-                    // The question went to one address; the answer may leave through the branch's other line.
-                    foreach (array_filter([$q['address'], $ip === null ? null : self::address($ip)]) as $address) {
-                        $s['trusted'][$address] = time() + self::TRUST;
+                    // Only the address that sent the fingerprint has shown anything. The one that was asked may be somebody else
+                    // with this serial number, while the real terminal uploads the same finger for another reason. If it is the
+                    // branch's other line, it gets a question of its own.
+                    if ($ip !== null) {
+                        $s['trusted'][self::address($ip)] = time() + self::TRUST;
+                        unset($s['missed'][self::address($ip)]);
                     }
                     $s['trusted'] = array_slice(array_filter($s['trusted'], fn ($until) => $until > time()), -20, null, true);
-                    unset($s['missed'][$q['address']]);
                 }
             }
         });

@@ -20,6 +20,8 @@ final class FingerprintHttpChannel
     private const PROBES = 1395000000;
     private const END = 1400000000;
     public const PHASES = ['ros' => 0, 'pre' => 1, 'usr' => 2, 'fp' => 3, 'rb' => 4, 'ask' => 5, 'ctl' => 6, 'chk' => 7];
+    /** Numbered in the part of a job's range that a fourth attempt would have used. */
+    private const MORE = ['fct' => 0, 'fck' => 1];
     public const STEPS = ['read' => 0, 'roster' => 1, 'empty' => 2, 'user' => 3];
     /** Runs above this number are questions of TerminalIdentity. */
     public const QUESTIONS = 1200000;
@@ -49,7 +51,7 @@ final class FingerprintHttpChannel
             throw new \InvalidArgumentException('Job outside the command ID range.');
         }
 
-        return self::JOBS + 32 * $job + 8 * ($attempt - 1) + self::PHASES[$phase];
+        return self::JOBS + 32 * $job + (isset(self::MORE[$phase]) ? 24 + 2 * ($attempt - 1) + self::MORE[$phase] : 8 * ($attempt - 1) + self::PHASES[$phase]);
     }
 
     public static function probeId(int $run, string $step): int
@@ -70,6 +72,10 @@ final class FingerprintHttpChannel
             return ['probe', intdiv($n, 4), array_search($n % 4, self::STEPS, true)];
         }
         $n = (int) $id - self::JOBS;
+
+        if ($n % 32 >= 24) {
+            return ['job', intdiv($n, 32), intdiv($n % 32 - 24, 2) + 1, array_search($n % 2, self::MORE, true)];
+        }
 
         return ['job', intdiv($n, 32), intdiv($n % 32, 8) + 1, array_search($n % 8, self::PHASES, true)];
     }

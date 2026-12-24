@@ -23,6 +23,10 @@ final class SimTerminal
     /** ok | reject | ack_only | corrupt */
     public string $push = 'ok';
     public int $emptyCode = 0;
+    /** Commands whose uploads get lost while the reply arrives. */
+    public ?\Closure $silent = null;
+    /** Reply about a finger that somebody who is there does not have; null = same as emptyCode. A real UA300 says 0. */
+    public ?int $noFinger = null;
     public ?int $queryError = null;
     public bool $reportsCounts = true;
     public int $hiddenUsers = 0;
@@ -151,6 +155,9 @@ final class SimTerminal
             return null;
         }
         $fault = array_shift($this->faults) ?? '';
+        if ($this->silent && ($this->silent)($m[2])) {
+            $fault = 'lose_upload';
+        }
         $this->wire[] = ($fault ? "[$fault] " : '').rtrim($body, "\r\n");
         if ($fault === 'lose_command') {
             return $m[2];
@@ -228,7 +235,7 @@ final class SimTerminal
                 return [$this->queryError, []];
             }
             if (isset($f['PIN'], $f['FID'])) {
-                return isset($this->prints[$slot]) ? [0, [['OPERLOG', $this->printLine($f['PIN'], $f['FID'])]]] : [$this->emptyCode, []];
+                return isset($this->prints[$slot]) ? [0, [['OPERLOG', $this->printLine($f['PIN'], $f['FID'])]]] : [isset($this->users[$f['PIN']]) ? $this->noFinger ?? $this->emptyCode : $this->emptyCode, []];
             }
 
             return [0, array_map(fn ($k) => ['OPERLOG', $this->printLine(...explode(':', (string) $k))], array_keys($this->prints))];

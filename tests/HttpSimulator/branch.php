@@ -49,6 +49,8 @@ foreach ($f->t as $sn => $t) {
     $t->poll();
     $t->reportsCounts = false;
     $t->emptyCode = -10;
+    // A real UA300 says "0" about a finger that somebody does not have, exactly as about one that it then uploads.
+    $t->noFinger = $t === $other ? null : 0;
     foreach (range(101, 112) as $i) {
         $pin = (string) (990000 + $i);
         $t->user($pin, F::name($i), $i === 105 ? 14 : 0);
@@ -288,19 +290,97 @@ $ok($state(F::DST, '990025')->state === 'done' && $dst->writes === [['FINGERTMP'
 $ok($state(F::OTHER, '990025')->state === 'done', 'third branch as usual');
 [$src->nobody, $dst->ignoresPin] = [0, false];
 $learn();
-$src->emptyCode = 0;
-$pin = '990050';
+
+echo "\n[7] Empty finger of somebody who is there: \"0\" and silence\n";
+$phase = fn (string $pin) => FingerprintHttpDelivery::tag($state(F::SRC, $pin)?->last_result) ?? ['phase' => ''];
+$add = function (string $pin, ?string $print = null, bool $known = false) use ($f, $office, $src, $enroll, $clear, $page, $approve) {
+    $office->user($pin, F::name($pin));
+    $src->user($pin, F::name($pin), 14);
+    unset($src->prints["$pin:5"]);
+    if ($print !== null) {
+        $src->prints["$pin:5"] = $print;
+    }
+    $j = $enroll($pin, 5);
+    $clear();
+    $approve($j, $f->id[F::SRC]);
+};
+$mine = fn (string $pin) => array_values(array_filter($src->wire, fn ($c) => str_contains($c, 'QUERY FINGERTMP') && str_contains($c, "PIN=$pin\t")));
+$add('990050');
+$finish(80);
+$asked = array_values(array_filter($src->wire, fn ($c) => str_contains($c, 'FINGERTMP')));
+$ok($state(F::SRC, '990050')->state === 'done' && $src->writes === [['FINGERTMP', '990050:5', false]] && $src->users['990050']['pri'] === 14, 'empty: only the finger is written, '.$state(F::SRC, '990050')->last_result);
+$tail = array_slice(array_map(fn ($c) => preg_match('/PIN=990050\t/', $c) ? 'own' : 'known', $asked), -5);
+$ok($tail === ['own', 'known', 'own', 'own', 'own'], 'asked, a known finger arrives, asked again, written, read back: '.implode(' ', $tail));
+
+// Somebody else's print is there, and exactly the answers that would show it get lost.
+foreach ([1 => [1, 0], 2 => [1, 1], 3 => [2, 1]] as $n => [$own, $known]) {
+    $pin = (string) (990050 + $n);
+    $add($pin, Harness::template(7000 + $n));
+    $src->silent = function (string $c) use ($pin, &$own, &$known) {
+        return str_contains($c, 'QUERY FINGERTMP') && (str_contains($c, "PIN=$pin\t") ? $own-- > 0 : $known-- > 0);
+    };
+    $label = "$own for this finger, $known for the known one";
+    $finish(250);
+    $src->silent = null;
+    $ok($state(F::SRC, $pin)->state === 'conflict' && $src->writes === [] && $src->prints["$pin:5"] === Harness::template(7000 + $n), "used, lost uploads: $label: ".$state(F::SRC, $pin)->last_result);
+}
+$pin = '990056';
+$add($pin, Harness::template(7006));
+$src->silent = fn (string $c) => str_contains($c, 'QUERY FINGERTMP') && ! str_contains($phase($pin)['phase'], 'ask');
+$finish(250);
+$src->silent = null;
+$ok(in_array($state(F::SRC, $pin)->state, ['failed', 'pending_user', 'pending_fp'], true) && $src->writes === [], 'no fingerprint arrives at all: nothing is written, '.$state(F::SRC, $pin)->last_result);
+$f->pass(F::SRC, 3700);
+$finish(250);
+$ok($state(F::SRC, $pin)->state !== 'done' && $src->writes === [], 'and later neither: '.$state(F::SRC, $pin)->last_result);
+// The comparison knows a print here that this server has never received.
+$row = $f->db->selectOne('SELECT TOP 1 * FROM adms.fingerprint_inventory_reports');
+$index = json_decode(app('encrypter')->decryptString($row->encrypted_index), true);
+$put = fn (array $x) => $f->db->update('UPDATE adms.fingerprint_inventory_reports SET encrypted_index=?', [app('encrypter')->encryptString(json_encode($x))]);
+$more = $index;
+$more['slots']['990054:5'][$f->id[F::SRC]] = 9;
+$add('990054');
+$put($more);
+$finish(80);
+$ok($state(F::SRC, '990054')->state === 'failed' && $src->writes === [], 'in the comparison, but not sent: '.$state(F::SRC, '990054')->last_result);
+$put($index);
+// Nobody has that number, then somebody creates it on the terminal itself, just before the finger is asked for.
+$pin = '990055';
 $office->user($pin, F::name($pin));
-$src->user($pin, F::name($pin));
 $j = $enroll($pin, 5);
 $clear();
-$approve($j);
-$finish(80);
-$ok($state(F::SRC, $pin)->state === 'failed' && $src->writes === [], 'answers alike for an empty and a used finger slot: '.$state(F::SRC, $pin)->last_result);
-$src->emptyCode = -10;
-$learn();
+$approve($j, $f->id[F::SRC]);
+$src->silent = function (string $c) use ($pin, $src) {
+    if (str_contains($c, "QUERY FINGERTMP PIN=$pin\t") && ! isset($src->users[$pin])) {
+        $src->user($pin, F::name($pin), 14);
+    }
 
-echo "\n[7] Forged answers, refusals, switching off\n";
+    return false;
+};
+$finish(120);
+$src->silent = null;
+$ok($state(F::SRC, $pin)->state === 'done' && $src->users[$pin]['pri'] === 14 && $src->writes === [['FINGERTMP', "$pin:5", false]], 'the reply says that the number exists after all: asked again, no user record written, '.$state(F::SRC, $pin)->last_result);
+
+echo "\n[8] Forged answers, refusals, switching off\n";
+// Somebody with this serial number gets a question, and the real terminal happens to upload that very finger.
+$identity = app(App\Services\TerminalIdentity::class);
+$target = App\Models\Device::query()->find($f->id[F::DST]);
+$office->user('990029', F::name('990029'));
+$j = $enroll('990029', 5);
+$approve($j, $f->id[F::DST]);
+$impostor->ip = '198.51.100.67';
+$hits = 0;
+for ($i = 0; $i < 60 && $open(); $i++) {
+    $q = $impostor->poll();
+    if ($q !== null && preg_match('/PIN=(\d+)\tFID=(\d)/', $q, $m) && isset($dst->prints["$m[1]:$m[2]"])) {
+        $dst->upload($m[1], (int) $m[2]);
+        $hits++;
+    }
+    $round(1, false);
+}
+$ok($hits > 0 && $identity->trusted($target, '203.0.113.20') && ! $identity->trusted($target, '198.51.100.67') && $state(F::DST, '990029')->state === 'done'
+    && $impostor->writes === [] && ! array_filter($impostor->wire, fn ($c) => ! str_contains($c, 'QUERY FINGERTMP')), "the real terminal uploads what somebody else was asked for ($hits times): that address stays unknown");
+$impostor->ip = '198.51.100.66';
 $j = $enroll('990026', 7);
 $dst->user('990026', F::name('990026'), 14);
 $clear();
