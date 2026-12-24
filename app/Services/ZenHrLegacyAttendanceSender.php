@@ -20,14 +20,20 @@ use RuntimeException;
  * - added_by == 2; bulk batches up to 15; HTTP 202 means accepted
  *
  * Does not touch dbo.Attendance.Exported or legacy service settings.
- * No unattended delivery in this version.
+ *
+ * What happens to a batch that is not accepted is decided here, per punch, and never stops the others:
+ * a refusal or an uncertain result goes to ZenHrDeliveryRecovery, and what certainly never left goes back to the queue.
  */
 final class ZenHrLegacyAttendanceSender
 {
     private const OUTBOX = 'adms.zenhr_attendance_outbox';
     public const MAX_LIMIT = 15;
 
-    public function preview(int $limit = 1): array
+    /** @var ?array{int,array<string,list<int>>} the list serves one cycle of the worker */
+    private ?array $employees = null;
+
+    /** @param bool $retry punches that were part of an unsuccessful attempt before; they travel one by one */
+    public function preview(int $limit = 1, bool $retry = false): array
     {
         $this->assertRole();
         $branch = (int) config('zenhr.attendance_branch_id', 0);
@@ -36,19 +42,13 @@ final class ZenHrLegacyAttendanceSender
         }
 
         $sendFrom = $this->minimumSendLocal();
-        $rows = DB::connection('sqlsrv')->table(self::OUTBOX)
+        $waiting = fn () => DB::connection('sqlsrv')->table(self::OUTBOX)
             ->where('delivery_state', 'pending')
             // Source-of-truth policy: ADMS-staged-only punches must never reach ZenHR.
             ->where('source_kind', 'dbo')
+            ->where('attempts', $retry ? '>' : '=', 0)
             // Filter before LIMIT so older pending rows cannot starve today's send.
-            ->where('punched_at_local', '>=', $sendFrom)
-            ->orderBy('punched_at_local')
-            ->orderBy('event_key')
-            ->limit(5000)
-            ->get([
-                'event_key', 'source_kind', 'source_id', 'badge_number',
-                'punched_at_local', 'direction', 'device_serial',
-            ]);
+            ->where('punched_at_local', '>=', $sendFrom);
 
         $employees = $this->employeeIds();
         $valid = [];
@@ -57,15 +57,39 @@ final class ZenHrLegacyAttendanceSender
         $invalidTime = 0;
         $ambiguous = 0;
 
+        // Numbers that ZenHR does not know wait outside the queue. However many they are, they never fill it.
+        $known = [];
+        $unknown = [];
+        foreach ($waiting()->groupBy('badge_number')->selectRaw('badge_number, COUNT(*) AS n')->pluck('n', 'badge_number') as $badge => $n) {
+            $ids = $employees[trim((string) $badge)] ?? [];
+            if (count($ids) === 1) {
+                $known[] = (string) $badge;
+                continue;
+            }
+            $unknown[trim((string) $badge)] = $ids === [] ? 'missing' : 'ambiguous';
+            $ids === [] ? $unmatched += (int) $n : $ambiguous += (int) $n;
+        }
+        if (! $retry) {
+            ZenHrDeliveryStatus::remember($unknown);
+        }
+        $rows = $known === [] ? collect() : $waiting()
+            ->where(function ($q) use ($known): void {
+                foreach (array_chunk($known, 1000) as $some) {
+                    $q->orWhereIn('badge_number', $some);
+                }
+            })
+            ->orderBy('punched_at_local')
+            ->orderBy('event_key')
+            ->limit(5000)
+            ->get([
+                'event_key', 'source_kind', 'source_id', 'badge_number',
+                'punched_at_local', 'direction', 'device_serial',
+            ]);
+
         foreach ($rows as $r) {
             $badge = trim((string) $r->badge_number);
             $ids = $employees[$badge] ?? [];
-            if (count($ids) === 0) {
-                $unmatched++;
-                continue;
-            }
             if (count($ids) !== 1) {
-                $ambiguous++;
                 continue;
             }
 
@@ -101,7 +125,7 @@ final class ZenHrLegacyAttendanceSender
 
         $count = max(1, min(self::MAX_LIMIT, $limit));
         return [
-            'total_pending' => $rows->count(),
+            'total_pending' => $rows->count() + $unmatched + $ambiguous,
             'eligible' => count($valid),
             'no_employee_mapping' => $unmatched,
             'ambiguous_employee' => $ambiguous,
@@ -114,7 +138,8 @@ final class ZenHrLegacyAttendanceSender
 
     /**
      * Sends only selected events. Atomic state claim blocks simultaneous
-     * sends by two workers. Unknown outcomes are NEVER blindly retried.
+     * sends by two workers. Unknown outcomes are NEVER blindly retried:
+     * ZenHrDeliveryRecovery asks ZenHR first whether the punch is there.
      */
     public function send(array $selected): array
     {
@@ -155,6 +180,13 @@ final class ZenHrLegacyAttendanceSender
         if (count(array_unique($keys)) !== count($keys)) {
             throw new RuntimeException('Duplicate event key in requested batch.');
         }
+
+        // Everything that can fail without ZenHR having seen the punches comes before the claim.
+        $endpoint = (string) config('zenhr.attendance_bulk_url');
+        if ($endpoint !== 'https://aiapi.zenhr.com/api/v3/branches/17787/attendance_details/bulk_insert') {
+            throw new RuntimeException('Unverified ZenHR bulk endpoint.');
+        }
+        $token = app(ZenHrOAuthService::class)->getUsableAccessToken();
 
         // Claim the entire batch atomically: zero POST if any row changed.
         $claimed = DB::connection('sqlsrv')->transaction(function () use ($keys, $sendFrom, $details): bool {
@@ -198,54 +230,77 @@ final class ZenHrLegacyAttendanceSender
             throw new RuntimeException('Another process already claimed a punch; no POST sent.');
         }
 
-        $db = DB::connection('sqlsrv');
+        $status = null;
+        $message = '';
         try {
-            $token = app(ZenHrOAuthService::class)->getUsableAccessToken();
-            $endpoint = (string) config('zenhr.attendance_bulk_url');
-            if ($endpoint !== 'https://aiapi.zenhr.com/api/v3/branches/17787/attendance_details/bulk_insert') {
-                throw new RuntimeException('Unverified ZenHR bulk endpoint.');
-            }
-
             $response = Http::withToken($token)->acceptJson()->asJson()
                 ->timeout(30)->post($endpoint, ['attendance_details' => $details]);
-
             $status = $response->status();
-            $accepted = $status === 202;
-            $db->table(self::OUTBOX)->whereIn('event_key', $keys)
-                ->where('delivery_state', 'inflight')->update([
-                    'delivery_state' => $accepted ? 'sent' : 'unknown',
-                    'attempts' => DB::raw('attempts + 1'),
-                    'last_http_status' => $status,
-                    'last_error_code' => $accepted ? null : 'ZENHR_NON_202',
-                    'delivered_at' => $accepted ? now('UTC')->format('Y-m-d H:i:s') : null,
-                    'updated_at' => now('UTC')->format('Y-m-d H:i:s'),
-                ]);
-
-            // Never output vendor response JSON, credentials or employee names.
-            return [
-                'http_status' => $status,
-                'accepted' => $accepted,
-                'submitted' => count($details),
-                'outbox_state' => $accepted ? 'sent' : 'unknown',
-            ];
+            $message = $status === 202 ? '' : self::reason($response->json());
+            [$state, $code, $counts] = self::outcome($status, count($keys));
         } catch (\Throwable $e) {
-            // An HTTP timeout may mean ZenHR accepted the request. Hold,
-            // require reconciliation instead of retrying potentially twice.
-            $db->table(self::OUTBOX)->whereIn('event_key', $keys)
-                ->where('delivery_state', 'inflight')->update([
-                    'delivery_state' => 'unknown',
-                    'attempts' => DB::raw('attempts + 1'),
-                    'last_error_code' => 'POST_OR_TOKEN_UNCERTAIN',
-                    'updated_at' => now('UTC')->format('Y-m-d H:i:s'),
-                ]);
-
-            return [
-                'accepted' => false,
-                'submitted' => count($details),
-                'outbox_state' => 'unknown',
-                'reason' => 'Delivery could not be confirmed; no automatic retry.',
-            ];
+            [$state, $code, $counts] = self::unanswered($e->getMessage());
         }
+
+        $now = now('UTC')->format('Y-m-d H:i:s');
+        DB::connection('sqlsrv')->table(self::OUTBOX)->whereIn('event_key', $keys)
+            ->where('delivery_state', 'inflight')->update([
+                'delivery_state' => $state,
+                'last_http_status' => $status,
+                'last_error_code' => $code === null ? null : mb_substr(trim($code.' '.$message), 0, 80),
+                'delivered_at' => $state === 'sent' ? $now : null,
+                'updated_at' => $now,
+            ] + ($counts ? ['attempts' => DB::raw('attempts + 1')] : []));
+
+        // Never output vendor response JSON, credentials or employee names.
+        return [
+            'http_status' => $status,
+            'accepted' => $state === 'sent',
+            'submitted' => count($details),
+            'outbox_state' => $state,
+            'code' => $code,
+        ];
+    }
+
+    /**
+     * What an HTTP status says about the punches of a request.
+     *
+     * @return array{string,?string,bool} new state, code, whether it counts as an attempt of these punches
+     */
+    public static function outcome(int $status, int $count): array
+    {
+        return match (true) {
+            $status === 202 => ['sent', null, true],
+            // Not let in, or too many requests: nothing was looked at, so the punches are not the reason.
+            in_array($status, [401, 403, 429], true) => ['pending', 'HTTP_'.$status, false],
+            // Refused. One punch is then known to be the reason; in a batch it can be any of them.
+            $status >= 400 && $status < 500 => [$count === 1 ? 'failed' : 'unknown', 'HTTP_'.$status, true],
+            default => ['unknown', 'HTTP_'.$status, true],
+        };
+    }
+
+    /** @return array{string,string,bool} */
+    public static function unanswered(string $error): array
+    {
+        // No connection was ever made, so nothing can have arrived.
+        return preg_match('/^cURL error (5|6|7|35)\b|\b(Connection|Resolving) timed out|SSL connection timeout/i', $error)
+            ? ['pending', 'NO_CONNECTION', false]
+            : ['unknown', 'NO_REPLY', true];
+    }
+
+    /** The first short text in a refusal, such as "request_type must be an integer". Kept for the person who has to fix it. */
+    private static function reason(mixed $json): string
+    {
+        $found = '';
+        if (is_array($json)) {
+            array_walk_recursive($json, function ($v) use (&$found): void {
+                if ($found === '' && is_string($v) && preg_match('/[A-Za-z]{3}/', $v)) {
+                    $found = trim((string) preg_replace('/[^\x20-\x7E]+|\s+/', ' ', $v));
+                }
+            });
+        }
+
+        return mb_substr($found, 0, 60);
     }
 
     /**
@@ -276,8 +331,11 @@ final class ZenHrLegacyAttendanceSender
     }
 
     /** ZenHR's own employee list is the only source of identity mapping. */
-    private function employeeIds(): array
+    public function employeeIds(): array
     {
+        if ($this->employees !== null && time() - $this->employees[0] < 60) {
+            return $this->employees[1];
+        }
         $token = app(ZenHrOAuthService::class)->getUsableAccessToken();
         $url = rtrim((string) config('zenhr.api_base'), '/').'/branches/17787/employees';
         $map = [];
@@ -310,12 +368,13 @@ final class ZenHrLegacyAttendanceSender
             }
 
             foreach ($json['data'] as $employee) {
+                // Counted before anything else: a colleague without an employment number does not make the list incomplete.
+                $received++;
                 if (! is_array($employee)) continue;
                 $number = ZenHrRecordValues::scalar($employee['employment_number'] ?? null);
                 $id = filter_var($employee['id'] ?? null, FILTER_VALIDATE_INT);
                 if ($number === null || $id === false || $id < 1) continue;
                 $map[$number][(int) $id] = true;
-                $received++;
             }
             if ($page >= $totalPages) break;
         }
@@ -323,7 +382,10 @@ final class ZenHrLegacyAttendanceSender
             throw new RuntimeException('Incomplete employee list; no attendance authorized.');
         }
 
-        return array_map(static fn (array $ids): array => array_keys($ids), $map);
+        $map = array_map(static fn (array $ids): array => array_keys($ids), $map);
+        $this->employees = [time(), $map];
+
+        return $map;
     }
 
     /**

@@ -2,9 +2,9 @@
 
 namespace App\Console\Commands;
 
+use App\Services\ZenHrDeliveryRecovery;
 use App\Services\ZenHrLegacyAttendanceSender;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
@@ -15,9 +15,19 @@ final class AutoSendZenHrLegacyAttendanceCommand extends Command
 {
     protected $signature = 'adms:zenhr-auto-send {--limit='.ZenHrLegacyAttendanceSender::MAX_LIMIT.' : Punches per batch, max '.ZenHrLegacyAttendanceSender::MAX_LIMIT.'}';
 
-    protected $description = 'Deliver one verified legacy-format ZenHR batch; stop on any unknown result';
+    protected $description = 'Deliver one verified ZenHR batch and settle earlier uncertain or refused punches one by one';
 
-    public function handle(ZenHrLegacyAttendanceSender $sender): int
+    private const ALONE = 5;
+
+    private function report(array $result): bool
+    {
+        $text = $result['submitted'].' punch(es), HTTP '.($result['http_status'] ?? 'none').', now '.$result['outbox_state'].($result['code'] ? ' ('.$result['code'].')' : '').'.';
+        $result['accepted'] ? $this->info('ZenHR accepted '.$text) : $this->warn('ZenHR did not accept '.$text);
+
+        return $result['accepted'];
+    }
+
+    public function handle(ZenHrLegacyAttendanceSender $sender, ZenHrDeliveryRecovery $recovery): int
     {
         try {
             if (! config('zenhr.attendance_auto_send', false)
@@ -33,41 +43,42 @@ final class AutoSendZenHrLegacyAttendanceCommand extends Command
                 throw new RuntimeException('Invalid batch limit, must be 1-'.ZenHrLegacyAttendanceSender::MAX_LIMIT.'.');
             }
 
-            $db = DB::connection('sqlsrv');
-            // Fail closed after a network timeout, rejection, or crash;
-            // ensure old inflight batches are investigated before any more.
-            $unsafe = $db->table('adms.zenhr_attendance_outbox')
-                ->whereIn('delivery_state', ['inflight', 'unknown', 'failed'])
-                ->count();
-
-            if ($unsafe > 0) {
-                throw new RuntimeException(
-                    'ZenHR sending HALTED: '.$unsafe.' unconfirmed/rejected punches require review.'
-                );
+            // Uncertain and refused punches are settled one by one. They do not hold up anybody else's.
+            try {
+                $settled = array_filter($recovery->run($sender));
+                if ($settled !== []) {
+                    $this->line('ZenHR recovery: '.implode(', ', array_map(fn ($k, $n) => "$k $n", array_keys($settled), $settled)).'.');
+                }
+            } catch (\Throwable $exception) {
+                $this->warn('ZenHR recovery postponed: '.$exception->getMessage());
             }
 
-            $plan = $sender->preview($limit);
-            if ($plan['scan_incomplete']) {
-                throw new RuntimeException('Pending outbox scan incomplete; auto-send halted.');
-            }
-            if ($plan['selected'] === []) {
-                $this->line('ZenHR: no eligible pending punches. No POST.');
+            $pace = ZenHrDeliveryRecovery::pace($limit);
+            if ($pace['wait'] > 0) {
+                $this->warn('ZenHR: waiting '.$pace['wait'].' s after '.$pace['why'].'. Punches stay in the queue.');
                 return self::SUCCESS;
             }
 
-            $result = $sender->send($plan['selected']);
-            if (! ($result['accepted'] ?? false)) {
-                throw new RuntimeException('ZenHR delivery unconfirmed; auto-send HALTED until review.');
+            $plan = $sender->preview($pace['size']);
+            if ($plan['selected'] === []) {
+                $this->line('ZenHR: no eligible pending punches. No POST.');
+            } elseif (! $this->report($sender->send($plan['selected']))) {
+                return self::SUCCESS;
             }
 
-            $this->info(
-                'ZenHR accepted one bulk POST: HTTP '.($result['http_status'] ?? 'unknown').
-                ', events '.($result['submitted'] ?? 0).'.'
-            );
+            // Punches of an earlier unsuccessful batch travel alone, so that one bad punch names itself.
+            foreach ($sender->preview(self::ALONE, true)['selected'] as $one) {
+                usleep(300000);
+                $result = $sender->send([$one]);
+                $this->report($result);
+                if ($result['outbox_state'] !== 'sent' && $result['outbox_state'] !== 'failed') {
+                    break;
+                }
+            }
             return self::SUCCESS;
         } catch (\Throwable $exception) {
             // Errors must not include credentials or sensitive vendor JSON.
-            $this->error('ZenHR auto-send halted: '.$exception->getMessage());
+            $this->error('ZenHR auto-send: this cycle ended early, the next one starts again: '.$exception->getMessage());
             return self::FAILURE;
         }
     }

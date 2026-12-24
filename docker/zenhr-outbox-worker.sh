@@ -22,13 +22,12 @@ while :; do
         continue
     fi
 
-    # A transient error must not latch the worker off for its entire lifetime.
-    # Every invocation independently checks durable SQL inflight/unknown/failed
-    # states BEFORE selecting a batch. Never reset or retry those rows here.
+    # Every invocation reads the durable states in SQL: uncertain and refused punches are settled one by one
+    # (docs/zenhr-delivery-recovery.md) and never stop the others. A failure here only delays the next cycle.
     if [ "${ZENHR_ATTENDANCE_AUTO_SEND:-false}" = "true" ] &&
        [ "${ZENHR_ATTENDANCE_POST_ENABLED:-false}" = "true" ]; then
         if ! /usr/local/bin/php artisan adms:zenhr-auto-send --limit=15; then
-            echo "ZenHR auto-send check failed; recheck durable safety guards in 120 seconds. No reset of delivery states." >&2
+            echo "ZenHR auto-send failed; next attempt in 120 seconds. Punches stay in the queue." >&2
             sleep 120
             continue
         fi
