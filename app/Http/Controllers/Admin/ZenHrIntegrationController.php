@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Services\ZenHrOAuthService;
 use App\Services\ZenHrAttendanceOutbox;
+use App\Services\ZenHrDeliveryStatus;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -120,7 +121,18 @@ final class ZenHrIntegrationController extends Controller
             }
         }
 
+        $delivery = null;
+        $problems = [];
+        $otherTypes = collect();
+        if ($outboxStats['ready']) {
+            $status = app(ZenHrDeliveryStatus::class);
+            [$delivery, $problems, $otherTypes] = [$status->overview(), $status->problems(), $status->otherTypes()];
+        }
+
         return view('admin.integrations.zenhr', [
+            'delivery' => $delivery,
+            'problems' => $problems,
+            'otherTypes' => $otherTypes,
             'credentialsReady' => $this->credentialsReady(),
             'storageReady' => $service->isProvisioned(),
             'connection' => $service->connectionInfo(),
@@ -135,6 +147,25 @@ final class ZenHrIntegrationController extends Controller
                 && (bool) config('zenhr.outbox_auto_collect', false),
             'autoCollect' => (bool) config('zenhr.outbox_auto_collect', false),
         ]);
+    }
+
+    /** A decision about single punches, or about everything that waits for one number. Contacts nobody. */
+    public function decide(Request $request, ZenHrDeliveryStatus $status): RedirectResponse
+    {
+        $this->guardAt2($request);
+        $data = $request->validate([
+            'action' => ['required', 'in:send,recorded,hold,release'],
+            'confirm' => ['accepted', 'required'],
+            'badge' => ['nullable', 'string', 'max:80'],
+            'keys' => ['required_without:badge', 'array', 'max:100'],
+            'keys.*' => ['string', 'regex:/^[a-f0-9]{64}$/iD'],
+        ], ['keys.required_without' => 'Choose at least one punch.']);
+        // Whole numbers can only be held. Sending or marking needs a look at the punch.
+        abort_if(isset($data['badge']) && $data['action'] !== 'hold', 422);
+        $n = $status->decide($data['action'], $data['keys'] ?? [], $data['badge'] ?? null, (int) $request->user()->getAuthIdentifier());
+        $done = ['send' => 'will be sent alone in the next round', 'recorded' => 'marked as already in ZenHR', 'hold' => 'held and not sent', 'release' => 'back in the queue'][$data['action']];
+
+        return redirect()->to(route('admin.zenhr.index').'#attention')->with($n ? 'success' : 'error', $n ? "$n punch".($n === 1 ? '' : 'es')." $done." : 'Nothing changed. The chosen punches were settled in the meantime.');
     }
 
     public function connect(Request $request, ZenHrOAuthService $service): RedirectResponse

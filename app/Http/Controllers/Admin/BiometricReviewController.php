@@ -145,7 +145,7 @@ final class BiometricReviewController extends Controller
         $request->validate(['token'=>['required','string'],'confirm'=>['accepted','required']]);
         $pending=$request->session()->get('fp_identity');
         $actor=(int)$request->user()->id;
-        $back=redirect()->route('admin.dashboard');
+        $back=redirect()->route('admin.biometrics.new');
         if (!$pending || $actor!==$pending['actor'] || $pending['expires']<time()
             || $biometric!==$pending['review']['id'] || !hash_equals($pending['token'],$request->input('token'))) {
             return $back->withErrors(['identity'=>'Preview expired or replaced. Verify the identity again.']);
@@ -174,10 +174,10 @@ final class BiometricReviewController extends Controller
         if ($data['choice']==='hili_test') {
             $request->validate(['confirm_empty'=>['required','accepted']]);
             app(\App\Services\FingerprintReviewService::class)->queueHiliTest($biometric,$data['reference'],(int)$request->user()->getAuthIdentifier());
-            return redirect()->route('admin.dashboard')->with('fingerprint_result','Hili TEST queued. Check Delivery status, then verify with a new branch scan.');
+            return redirect()->route('admin.biometrics.new')->with('fingerprint_result','Hili TEST queued. Check Delivery status, then verify with a new branch scan.');
         }
         $office->review($biometric,$data['reference'],$data['choice'],(int)$request->user()->getAuthIdentifier());
-        return redirect()->route('admin.dashboard')->with('fingerprint_result','Office review saved. No deliveries queued.');
+        return redirect()->route('admin.biometrics.new')->with('fingerprint_result','Office review saved. No deliveries queued.');
     }
 
     public function inbox(Request $request, int $biometric, \App\Services\NewFingerprintInbox $inbox): RedirectResponse
@@ -193,7 +193,7 @@ final class BiometricReviewController extends Controller
         $approve = $data['action'] === 'approve';
         $count = $inbox->decide($biometric,$data['version'],$approve,
             $request->boolean('create_user'),(int)$request->user()->id,$data['expected_badge'] ?? null);
-        return redirect()->route('admin.dashboard')->with('fingerprint_result',
+        return redirect()->route('admin.biometrics.new')->with('fingerprint_result',
             $approve ? "$count device decisions recorded. Check delivery status for results." : 'Fingerprint rejected.');
     }
 

@@ -25,6 +25,9 @@ Route::get('/', function () {
 
 Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+    Route::get('/overview', [DashboardController::class, 'overview'])->name('overview');
+    Route::get('/biometrics/new', [DashboardController::class, 'fingerprints'])->name('biometrics.new');
+    Route::post('/integrations/zenhr/decide', [ZenHrIntegrationController::class, 'decide'])->name('zenhr.decide');
     Route::get('/employees/device-registration', [DeviceEmployeeRegistrationController::class, 'index'])->name('employees.device-registration');
     Route::post('/employees/device-registration/{registration}', [DeviceEmployeeRegistrationController::class, 'approve'])->whereNumber('registration')->name('employees.device-registration.approve');
     Route::match(['get','post'],'/biometrics/inventory', \App\Http\Controllers\Admin\FingerprintInventoryController::class)->name('biometrics.inventory');

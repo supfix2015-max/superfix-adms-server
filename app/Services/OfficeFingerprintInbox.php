@@ -106,7 +106,7 @@ final class OfficeFingerprintInbox
                 || ($event==='office_fp_source'
                     ? $this->decisions([$reference])->whereIn('event_name',['office_fp_rejected','office_fp_source'])->exists()
                     : $this->decisions([$reference])->exists())) {
-                throw ValidationException::withMessages(['office'=>'Record changed or already reviewed. Refresh the dashboard.']);
+                throw ValidationException::withMessages(['office'=>'Record changed or already reviewed. Refresh the page.']);
             }
             TerminalRegistry::audit(EmployeeEnrollment::OFFICE_SERIAL,$event,$reference,$actor);
         },3);

@@ -162,7 +162,7 @@ final class ZenHrDeliveryStatus
             // Goes out alone at the next cycle.
             'send' => $box(['failed', 'unknown'])->update(['delivery_state' => 'pending', 'attempts' => DB::raw('CASE WHEN attempts > 0 THEN attempts ELSE 1 END'), 'updated_at' => $now]),
             'recorded' => $box(['failed', 'unknown'])->update(['delivery_state' => 'sent', 'last_error_code' => 'MARKED_BY_OPERATOR', 'delivered_at' => $now, 'updated_at' => $now]),
-            'hold' => $box(['pending', 'failed'])->update(['delivery_state' => 'needs_review', 'last_error_code' => 'HELD_BY_OPERATOR', 'updated_at' => $now]),
+            'hold' => $box(['pending', 'failed', 'unknown'])->update(['delivery_state' => 'needs_review', 'last_error_code' => 'HELD_BY_OPERATOR', 'updated_at' => $now]),
             'release' => $box(['needs_review'])->where('last_error_code', 'HELD_BY_OPERATOR')->update(['delivery_state' => 'pending', 'last_error_code' => null, 'updated_at' => $now]),
             default => 0,
         };

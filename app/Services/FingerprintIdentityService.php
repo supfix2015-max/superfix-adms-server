@@ -95,7 +95,7 @@ final class FingerprintIdentityService
         }
         $device = Device::query()->findOrFail($row->device_id);
         if (!$this->ready() || $this->directory($source)!==null || $this->linkFor($row,$row->version_hash)) {
-            $this->invalid('Identity already resolved or setup incomplete. Refresh the dashboard.');
+            $this->invalid('Identity already resolved or setup incomplete. Refresh the page.');
         }
         $previous = $this->links()->where('source_code',$source)->lockForUpdate()->get();
         if ($previous->contains(fn($l)=>(int)$l->finger_slot===(int)$row->template_index

@@ -19,7 +19,7 @@
         <label class="d-block mb-3"><input type="checkbox" name="confirm" value="1" required>
             I verified this person's identity, badge and enrollment with the branch and HR.</label>
         <button type="submit" class="btn btn-primary">{{ $review['mode']==='create' ? 'Create employee' : 'Confirm link' }}</button>
-        <a href="{{ route('admin.dashboard') }}" class="btn btn-outline-secondary">Cancel</a>
+        <a href="{{ route('admin.biometrics.new') }}" class="btn btn-outline-secondary">Cancel</a>
     </form>
     <p class="small text-muted mt-3 mb-0">This preview expires after 5 minutes. No device commands will be queued by this action.</p>
 </div>

@@ -19,7 +19,7 @@ class LegacyDashboardTest extends TestCase
         $this->get('/admin/dashboard')->assertRedirect('/login');
     }
 
-    public function test_dashboard_renders_original_sql_source_instead_of_staged_mysql_counters(): void
+    public function test_overview_renders_original_sql_source_instead_of_staged_mysql_counters(): void
     {
         config()->set('legacy_attendance.browser_enabled', true);
 
@@ -55,7 +55,7 @@ class LegacyDashboardTest extends TestCase
         $this->app->instance(LegacyDashboardService::class, $service);
 
         $this->actingAs($admin)
-            ->get('/admin/dashboard')
+            ->get('/admin/overview')
             ->assertOk()
             ->assertViewIs('admin.dashboard_sql')
             ->assertSee('584,196')

@@ -1,7 +1,7 @@
 @extends('admin.layout')
 
-@section('title', 'SQL Server Dashboard')
-@section('page_title', 'Attendance Overview')
+@section('title', 'Original Database')
+@section('page_title', 'Original Database Overview')
 @section('page_subtitle', 'Verified statistics from the original Att2000_V4 SQL Server database. Historical source data only; no staged MySQL imports.')
 
 @section('page_actions')
@@ -40,7 +40,6 @@
 @endsection
 
 @section('content')
-@include('admin.biometrics.new-fingerprints')
 <div class="legacy-dashboard">
     <div class="alert {{ $lastDataIsStale ? 'alert-warning' : 'alert-info' }}">
         <i class="bi {{ $lastDataIsStale ? 'bi-exclamation-triangle' : 'bi-shield-check' }} me-2"></i>

@@ -263,7 +263,7 @@ final class Container
     {
         $sh = (string) file_get_contents($this->root.'/docker/zenhr-outbox-worker.sh');
         $sh = str_replace(['/var/www/html', '/usr/local/bin/php'], [$this->root, PHP_BINARY], $sh);
-        file_put_contents($this->dir.'/worker.sh', preg_replace('/^(\s*)sleep \d+$/m', '$1sleep '.$pause, $sh));
+        file_put_contents($this->dir.'/worker.sh', preg_replace('/^(\s*)sleep (\d+|"\$wait")$/m', '$1sleep '.$pause, $sh));
         $log = ['file', $this->dir.'/worker.log', 'a'];
         $this->worker = proc_open(['setsid', '/bin/sh', $this->dir.'/worker.sh'], [['file', '/dev/null', 'r'], $log, $log], $pipes, $this->root, $this->env);
     }

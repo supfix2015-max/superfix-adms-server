@@ -158,13 +158,13 @@ final class FingerprintReviewService
                 $this->invalid('Fingerprint or employee identity is invalid. Verify enrollment and the HR directory.');
             }
             if ($link) {
-                if ($expectedBadge===null) $this->invalid('Review the linked badge on the dashboard before approving.');
+                if ($expectedBadge===null) $this->invalid('Review the linked badge under New Fingerprints before approving.');
                 $row=$identities->forDelivery($row,$link);
                 if (!$this->sourceFingerprintMatches($row)) $this->invalid('Linked employee is blocked or ineligible.');
                 $base['employee_code']=$row->employee_code;
             }
             if ($expectedBadge!==null && $expectedBadge!==(string)$row->employee_code) {
-                $this->invalid('Employee assignment changed. Refresh the dashboard.');
+                $this->invalid('Employee assignment changed. Refresh the page.');
             }
             $name = $this->employeeName((string) $row->employee_code);
             if ($this->heldForReview($row,$original,$hash)) {

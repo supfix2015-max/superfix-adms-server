@@ -97,7 +97,7 @@
             <div class="text-warning">Review unavailable. Check the fingerprint baseline and SQL connections.</div>
         @elseif($inbox['pending']->isEmpty())
             <p class="text-muted mb-0">No pending branch fingerprints on this page.
-                <a href="{{ route('admin.dashboard') }}">Refresh</a></p>
+                <a href="{{ route('admin.biometrics.new') }}">Refresh</a></p>
         @else
             @unless(config('zkteco.fingerprint_review_dispatch'))
                 <div class="alert alert-warning">Delivery is disabled. Approvals will be queued.</div>

@@ -5,155 +5,12 @@
     $pageSubtitle = trim($__env->yieldContent('page_subtitle', 'Device connectivity and attendance management.'));
     $originalMode = config('legacy_attendance.browser_enabled', false);
 
-    // Operational capabilities from the former BioCloud are grouped
-    // inside the original ADMS Enterprise UI, never visually copied.
-    // All links correspond to actual authenticated routes. Specific actions
-    // require a selected device/employee on the destination page.
-    $navGroups = [
-        [
-            'id' => 'overview', 'label' => 'Overview', 'icon' => 'bi-grid-1x2',
-            'children' => [
-                ['label' => 'Dashboard', 'icon' => 'bi-speedometer2', 'route' => route('admin.dashboard'), 'matches' => ['admin.dashboard']],
-                ['label' => 'System Status', 'icon' => 'bi-sliders', 'route' => route('admin.biocloud.system'), 'matches' => ['admin.biocloud.system']],
-            ],
-        ],
-        [
-            'id' => 'employees', 'label' => 'Employees & Organization', 'icon' => 'bi-people',
-            'children' => [
-                ['label' => 'Employee Management', 'icon' => 'bi-person-lines-fill', 'children' => [
-                    ['label' => 'Original Employee Directory', 'icon' => 'bi-person-vcard', 'route' => route('admin.directory.index', ['section' => 'employee']), 'matches' => ['admin.directory.index'], 'section' => 'employee'],
-                    ['label' => 'ADMS Employees', 'icon' => 'bi-person-gear', 'route' => route('admin.employees.index'), 'matches' => ['admin.employees.*']],
-                    ['label' => 'Original Employee Source', 'icon' => 'bi-database', 'route' => route('admin.legacy.index', ['tab' => 'employees']), 'matches' => ['admin.legacy.index'], 'tab' => 'employees'],
-                ]],
-                ['label' => 'Organizational Structure', 'icon' => 'bi-diagram-3', 'children' => [
-                    ['label' => 'Departments', 'icon' => 'bi-building', 'route' => route('admin.directory.index', ['section' => 'department']), 'matches' => ['admin.directory.index'], 'section' => 'department'],
-                    ['label' => 'Areas', 'icon' => 'bi-geo-alt', 'route' => route('admin.directory.index', ['section' => 'area']), 'matches' => ['admin.directory.index'], 'section' => 'area'],
-                    ['label' => 'Positions', 'icon' => 'bi-briefcase', 'route' => route('admin.directory.index', ['section' => 'position']), 'matches' => ['admin.directory.index'], 'section' => 'position'],
-                ]],
-                ['label' => 'Schedules & Leave', 'icon' => 'bi-calendar-week', 'children' => [
-                    ['label' => 'Holidays', 'icon' => 'bi-calendar-event', 'route' => route('admin.directory.index', ['section' => 'holiday']), 'matches' => ['admin.directory.index'], 'section' => 'holiday'],
-                    ['label' => 'Timetables', 'icon' => 'bi-clock-history', 'route' => route('admin.directory.index', ['section' => 'timetable']), 'matches' => ['admin.directory.index'], 'section' => 'timetable'],
-                    ['label' => 'Shifts', 'icon' => 'bi-clock', 'route' => route('admin.directory.index', ['section' => 'shift']), 'matches' => ['admin.directory.index'], 'section' => 'shift'],
-                    ['label' => 'Department Schedules', 'icon' => 'bi-calendar-range', 'route' => route('admin.directory.index', ['section' => 'department-schedule']), 'matches' => ['admin.directory.index'], 'section' => 'department-schedule'],
-                    ['label' => 'Employee Schedules', 'icon' => 'bi-calendar2-week', 'route' => route('admin.directory.index', ['section' => 'employee-schedule']), 'matches' => ['admin.directory.index'], 'section' => 'employee-schedule'],
-                    ['label' => 'Temporary Schedules', 'icon' => 'bi-calendar-plus', 'route' => route('admin.directory.index', ['section' => 'temporary-schedule']), 'matches' => ['admin.directory.index'], 'section' => 'temporary-schedule'],
-                    ['label' => 'Employee Leave', 'icon' => 'bi-person-dash', 'route' => route('admin.directory.index', ['section' => 'employee-leave']), 'matches' => ['admin.directory.index'], 'section' => 'employee-leave'],
-                ]],
-                ['label' => 'Credentials & Enrollment', 'icon' => 'bi-fingerprint', 'children' => [
-                    ['label' => 'Credentials', 'icon' => 'bi-person-vcard', 'route' => route('admin.credentials.index'), 'matches' => ['admin.credentials.index']],
-                    ['label' => 'Employee Registration Requests', 'icon' => 'bi-person-plus', 'route' => route('admin.employees.device-registration'), 'matches' => ['admin.employees.device-registration']],
-                    ['label' => 'Fingerprint Review', 'icon' => 'bi-fingerprint', 'route' => route('admin.biometrics.review'), 'matches' => ['admin.biometrics.review']],
-                    ['label' => 'Missing Credentials', 'icon' => 'bi-person-exclamation', 'route' => route('admin.credentials.no-credential'), 'matches' => ['admin.credentials.no-credential']],
-                ]],
-            ],
-        ],
-        [
-            'id' => 'devices', 'label' => 'Devices & Commands', 'icon' => 'bi-hdd-network',
-            'children' => [
-                ['label' => 'Device Fleet', 'icon' => 'bi-hdd-stack', 'children' => [
-                    ['label' => 'Device Employee List', 'icon' => 'bi-people', 'route' => route('admin.devices.roster-preview'), 'matches' => ['admin.devices.roster-preview']],
-                    ['label' => 'Devices & License Flags', 'icon' => 'bi-hdd-network', 'route' => route('admin.devices.index'), 'matches' => ['admin.devices.index', 'admin.devices.show', 'admin.devices.edit']],
-                    ['label' => 'Device Connectivity', 'icon' => 'bi-broadcast', 'route' => route('admin.device-connectivity.index'), 'matches' => ['admin.device-connectivity.index']],
-                    ['label' => 'Original Device Registry', 'icon' => 'bi-database', 'route' => route('admin.legacy.index', ['tab' => 'devices']), 'matches' => ['admin.legacy.index'], 'tab' => 'devices'],
-                    ['label' => 'Register Device', 'icon' => 'bi-plus-square', 'route' => route('admin.devices.create'), 'matches' => ['admin.devices.create']],
-                ]],
-                ['label' => 'Device Operations', 'icon' => 'bi-terminal', 'children' => [
-                    ['label' => 'Command Center', 'icon' => 'bi-list-task', 'route' => route('admin.commands.index'), 'matches' => ['admin.commands.index', 'admin.commands.show']],
-                    ['label' => 'New Device Command', 'icon' => 'bi-send', 'route' => route('admin.commands.create'), 'matches' => ['admin.commands.create']],
-                    ['label' => 'Download / Sync Data', 'icon' => 'bi-arrow-down-up', 'route' => route('admin.devices.index'), 'matches' => [], 'hint' => 'Select device then Data Transfer'],
-                    ['label' => 'Clear Pending Commands', 'icon' => 'bi-x-octagon', 'route' => route('admin.devices.index'), 'matches' => [], 'hint' => 'Select device then Device Menu'],
-                ]],
-            ],
-        ],
-        [
-            'id' => 'attendance', 'label' => 'Attendance & Reports', 'icon' => 'bi-calendar2-check',
-            'children' => [
-                ['label' => 'Attendance', 'icon' => 'bi-clipboard-check', 'children' => [
-                    ['label' => 'Transactions', 'icon' => 'bi-list-check', 'route' => route('admin.legacy.index', ['tab' => 'attendance']), 'matches' => ['admin.legacy.index'], 'tab' => 'attendance'],
-                    ['label' => 'Live Attendance', 'icon' => 'bi-activity', 'route' => route('admin.attendance.index'), 'matches' => ['admin.attendance.index']],
-                ]],
-                ['label' => 'Attendance Reports', 'icon' => 'bi-bar-chart', 'children' => [
-                    ['label' => 'First & Last', 'icon' => 'bi-stopwatch', 'route' => route('admin.attendance-reports.show', ['report' => 'first-last']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'first-last'],
-                    ['label' => 'First In / Last Out', 'icon' => 'bi-box-arrow-in-right', 'route' => route('admin.attendance-reports.show', ['report' => 'first-in-last-out']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'first-in-last-out'],
-                    ['label' => 'Multi In / Out', 'icon' => 'bi-arrow-left-right', 'route' => route('admin.attendance-reports.show', ['report' => 'multi-in-out']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'multi-in-out'],
-                    ['label' => 'Daily Attendance', 'icon' => 'bi-calendar-day', 'route' => route('admin.attendance-reports.show', ['report' => 'daily']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'daily'],
-                    ['label' => 'Monthly Attendance', 'icon' => 'bi-calendar-month', 'route' => route('admin.attendance-reports.show', ['report' => 'monthly']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'monthly'],
-                    ['label' => 'Attendance Summary', 'icon' => 'bi-clipboard-data', 'route' => route('admin.attendance-reports.show', ['report' => 'summary']), 'matches' => ['admin.attendance-reports.show'], 'report' => 'summary'],
-                ]],
-            ],
-        ],
-        [
-            'id' => 'system', 'label' => 'System & Audit', 'icon' => 'bi-shield-check',
-            'children' => [
-                ['label' => 'ADMS Request Logs', 'icon' => 'bi-journal-code', 'route' => route('admin.logs.index'), 'matches' => ['admin.logs.index']],
-                ['label' => 'Template Metadata', 'icon' => 'bi-fingerprint', 'route' => route('admin.legacy.index', ['tab' => 'templates']), 'matches' => ['admin.legacy.index'], 'tab' => 'templates'],
-            ],
-        ],
-    ];
-
-    if (strcasecmp(request()->getHost(),'at2.superfix.ae')===0) {
-        array_splice($navGroups,1,0,[[
-            'id'=>'fingerprint-management','label'=>'Fingerprint Management','icon'=>'bi-fingerprint',
-            'children'=>[
-                ['label'=>'Device Management','icon'=>'bi-hdd-network','route'=>route('admin.biometrics.devices'),'matches'=>['admin.biometrics.devices']],
-                ['label'=>'Employee Enrollment','icon'=>'bi-person-plus','route'=>route('admin.biometrics.enrollment'),'matches'=>['admin.biometrics.enrollment']],
-                ['label'=>'Approval center','icon'=>'bi-clipboard-check','route'=>route('admin.biometrics.approvals'),'matches'=>['admin.biometrics.approvals']],
-                ['label'=>'Saved comparison','icon'=>'bi-table','route'=>route('admin.biometrics.report'),'matches'=>['admin.biometrics.report']],
-                ['label'=>'Branch inventory','icon'=>'bi-grid-3x3','route'=>route('admin.biometrics.inventory'),'matches'=>['admin.biometrics.inventory']],
-                ['label'=>'New fingerprints','icon'=>'bi-inbox','route'=>route('admin.dashboard').'#fingerprint-inbox','matches'=>[]],
-                ['label'=>'Delivery status','icon'=>'bi-arrow-repeat','route'=>route('admin.biometrics.review',['tab'=>'sync']),'matches'=>['admin.biometrics.review']],
-            ],
-        ]]);
-    }
-
-    // The ZenHR connector belongs to AT2 only; never show it in AT1.
-    if (config('zenhr.enabled', false) && request()->getHost() === 'at2.superfix.ae') {
-        $navGroups[] = [
-            'id' => 'integrations',
-            'label' => 'Integrations',
-            'icon' => 'bi-plug',
-            'children' => [
-                [
-                    'label' => 'ZenHR',
-                    'icon' => 'bi-cloud-check',
-                    'route' => route('admin.zenhr.index'),
-                    'matches' => ['admin.zenhr.*'],
-                ],
-            ],
-        ];
-    }
-
-    $isActiveNavLeaf = static function (array $item): bool {
-        if (empty($item['matches']) || ! request()->routeIs(...$item['matches'])) {
-            return false;
-        }
-
-        foreach (['tab', 'section', 'report'] as $context) {
-            if (! array_key_exists($context, $item)) {
-                continue;
-            }
-            $actual = $context === 'tab' ? request()->query('tab', 'employees') : request()->route($context);
-            if ((string) $actual !== (string) $item[$context]) {
-                return false;
-            }
-        }
-
-        return true;
-    };
-
-    $hasActiveNav = static function (array $node) use (&$hasActiveNav, $isActiveNavLeaf): bool {
-        if (! empty($node['children'])) {
-            foreach ($node['children'] as $child) {
-                if ($hasActiveNav($child)) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        return $isActiveNavLeaf($node);
-    };
+    $navGroups = \App\Support\AdminMenu::groups();
+    $navCounts = \App\Services\OperationsDashboard::counts();
+    $isActiveNavLeaf = $hasActiveNav = \App\Support\AdminMenu::active(...);
+    $navCount = static fn (array $node): int => isset($node['children'])
+        ? array_sum(array_map(static fn ($c) => $navCounts[$c['count'] ?? ''] ?? 0, $node['children']))
+        : (int) ($navCounts[$node['count'] ?? ''] ?? 0);
 @endphp
 <head>
     <meta charset="UTF-8">
@@ -187,10 +44,20 @@
                 <nav class="sidebar-nav sidebar-accordion" aria-label="ADMS Enterprise navigation">
                     @foreach ($navGroups as $group)
                         @php($groupActive = $hasActiveNav($group))
+                        @php($groupCount = $navCount($group))
+                        @if (! isset($group['children']))
+                            <a href="{{ $group['route'] }}" class="sidebar-group-toggle sidebar-direct {{ $groupActive ? 'is-current is-page' : '' }}" @if($groupActive) aria-current="page" @endif>
+                                <i class="bi {{ $group['icon'] }}" aria-hidden="true"></i>
+                                <span>{{ $group['label'] }}</span>
+                                @if ($groupCount)<b class="sidebar-count" title="{{ $groupCount }} to look at">{{ $groupCount > 99 ? '99+' : $groupCount }}</b>@endif
+                            </a>
+                            @continue
+                        @endif
                         <details class="sidebar-group" data-nav-group="{{ $group['id'] }}" @if($groupActive) open @endif>
                             <summary class="sidebar-group-toggle {{ $groupActive ? 'is-current' : '' }}">
                                 <i class="bi {{ $group['icon'] }}" aria-hidden="true"></i>
                                 <span>{{ $group['label'] }}</span>
+                                @if ($groupCount)<b class="sidebar-count" title="{{ $groupCount }} to look at">{{ $groupCount > 99 ? '99+' : $groupCount }}</b>@endif
                                 <i class="bi bi-chevron-down sidebar-chevron" aria-hidden="true"></i>
                             </summary>
                             <div class="sidebar-group-contents">
@@ -205,41 +72,18 @@
                                             </summary>
                                             <div class="sidebar-subgroup-contents">
                                                 @foreach ($item['children'] as $action)
-                                                    @php($active = $isActiveNavLeaf($action))
-                                                    <a href="{{ $action['route'] }}"
-                                                       class="nav-link sidebar-subitem {{ $active ? 'active' : '' }}"
-                                                       @if(isset($action['hint'])) title="{{ $action['hint'] }}" @endif
-                                                       @if($active) aria-current="page" @endif>
-                                                        <i class="bi {{ $action['icon'] }}" aria-hidden="true"></i>
-                                                        <span>{{ $action['label'] }}</span>
-                                                    </a>
+                                                    @include('admin.partials.menu-link', ['item' => $action])
                                                 @endforeach
                                             </div>
                                         </details>
                                     @else
-                                        @php($active = $isActiveNavLeaf($item))
-                                        <a href="{{ $item['route'] }}" class="nav-link sidebar-subitem {{ $active ? 'active' : '' }}"
-                                           @if($active) aria-current="page" @endif>
-                                            <i class="bi {{ $item['icon'] }}" aria-hidden="true"></i>
-                                            <span>{{ $item['label'] }}</span>
-                                        </a>
+                                        @include('admin.partials.menu-link', ['item' => $item])
                                     @endif
                                 @endforeach
                             </div>
                         </details>
                     @endforeach
                 </nav>
-
-                <div class="sidebar-note">
-                    <strong>Workspace Status</strong>
-                    <div class="small">
-                        @if ($originalMode)
-                            Source: Att2000_V4.dbo · operations: Att2000_V4.adms. Device commands require authenticated dispatch; attendance reception continues independently.
-                        @else
-                            Remote device management and attendance workflows are available from this console.
-                        @endif
-                    </div>
-                </div>
             </div>
         </aside>
 

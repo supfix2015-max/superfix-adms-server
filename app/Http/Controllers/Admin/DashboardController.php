@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Services\LegacyDashboardService;
+use App\Services\OperationsDashboard;
 use App\Repositories\AttendanceLogRepository;
 use App\Repositories\DeviceRepository;
 use App\Repositories\EmployeeRepository;
@@ -16,6 +17,22 @@ class DashboardController extends Controller
         protected EmployeeRepository $employeeRepo
     ) {}
 
+    /** Totals of the original database since the beginning. */
+    public function overview()
+    {
+        abort_unless(config('legacy_attendance.browser_enabled', false), 404);
+
+        return view('admin.dashboard_sql', app(LegacyDashboardService::class)->overview());
+    }
+
+    public function fingerprints()
+    {
+        abort_unless(strcasecmp(request()->getHost(), 'at2.superfix.ae') === 0, 404);
+
+        return response()->view(request()->header('X-Fingerprint-Inbox') === '1' ? 'admin.biometrics.new-fingerprints' : 'admin.biometrics.new')
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function index()
     {
         if (request()->header('X-Fingerprint-Inbox') === '1') {
@@ -25,7 +42,9 @@ class DashboardController extends Controller
         }
 
         if (config('legacy_attendance.browser_enabled', false)) {
-            return view('admin.dashboard_sql', app(LegacyDashboardService::class)->overview());
+            // The page asks for its own content again every minute, without the frame around it.
+            return response()->view(request()->header('X-Dashboard') === '1' ? 'admin.partials.dashboard-live' : 'admin.home',
+                ['d' => app(OperationsDashboard::class)->data()])->header('Cache-Control', 'private, no-store');
         }
 
         $deviceStats = $this->deviceRepo->getStatistics();

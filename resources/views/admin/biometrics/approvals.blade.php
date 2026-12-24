@@ -17,7 +17,7 @@
     @endforeach
 </div>
 <div class="d-flex flex-wrap gap-3 mb-3">
-    <a href="{{ route('admin.dashboard') }}#fingerprint-inbox">New fingerprints</a>
+    <a href="{{ route('admin.biometrics.new') }}">New fingerprints</a>
     <a href="{{ route('admin.employees.device-registration') }}">Registration history</a>
     <a href="{{ route('admin.biometrics.report') }}">Saved comparison</a>
     <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>

@@ -15,7 +15,7 @@ $lab = new Lab;
 $lab->provision(true);
 $c = $lab->container();
 $books = $lab->dir.'/zenhr.json';
-$sendEnv = ['ZENHR_ATTENDANCE_AUTO_SEND' => 'true', 'ZENHR_ATTENDANCE_POST_ENABLED' => 'true', 'ZENHR_OUTBOX_AUTO_COLLECT' => 'true', 'ZENHR_OUTBOX_CUTOFF_LOCAL' => '2026-11-12 00:00:00', 'LAB_BOOKS' => $books];
+$sendEnv = ['ZENHR_ATTENDANCE_AUTO_SEND' => 'true', 'ZENHR_ATTENDANCE_POST_ENABLED' => 'true', 'ZENHR_OUTBOX_AUTO_COLLECT' => 'true', 'ZENHR_OUTBOX_CUTOFF_LOCAL' => '2026-11-12 00:00:00', 'LAB_BOOKS' => $books, 'LEGACY_SQLSRV_BROWSER_ENABLED' => 'true'];
 
 /** The stand-in. "mode" is taken from the books for each POST: a list of answers, then "ok". */
 $prelude = <<<'PHP'
@@ -246,6 +246,49 @@ $punch(['90001'], 'Overtime-Out');
 $cycle();
 $o = json_decode($run('$o = app(App\Services\ZenHrDeliveryStatus::class); echo json_encode([$o->otherTypes(), $o->overview()["queue"]]);'), true);
 $lab->check('overtime punches wait visibly and are not sent as in or out', $o[0][0]['punches'] == 1 && $o[1] === 0 && $balance() === $even, $o);
+
+echo "\n[9] Pages\n";
+$lab->sql("ALTER TABLE dbo.Employee ADD DepartmentId int NULL");
+$put(['bad' => [$people['90031']], 'badcode' => 422]);
+$punch(['90031']);
+$cycle();
+$key = $lab->one("SELECT event_key FROM adms.zenhr_attendance_outbox WHERE delivery_state='failed'");
+$lab->sql("UPDATE adms.zenhr_attendance_cursors SET updated_at=SYSUTCDATETIME(); UPDATE adms.devices SET last_seen=DATEADD(minute, CASE WHEN serial_number='LABBRANCH3' THEN -90 ELSE 0 END, SYSUTCDATETIME()), status='active'");
+$web = <<<'PHP'
+$u = App\Models\User::query()->firstOrCreate(["email" => "a@example.test"], ["name" => "Lab admin", "password" => "x", "role" => "admin", "is_active" => true]);
+config(["session.driver" => "file"]);
+app()->bind(App\Services\ZenHrOAuthService::class, fn () => new App\Services\ZenHrOAuthService);
+$jar = []; $token = "";
+$go = function (string $path, string $method = "GET", array $data = [], array $head = [], bool $in = true) use ($u, &$jar, &$token) {
+    app()->forgetInstance("session.store"); Auth::forgetGuards(); if ($in) Auth::guard()->setUser($u);
+    $r = Illuminate\Http\Request::create("https://at2.superfix.ae".$path, $method, $data, $jar); foreach ($head as $k => $v) $r->headers->set($k, $v);
+    $x = app()->make(Illuminate\Contracts\Http\Kernel::class)->handle($r);
+    foreach ($x->headers->getCookies() as $c) $jar[$c->getName()] = $c->getValue();
+    if (preg_match("/name=\"_token\" value=\"([^\"]+)/", (string) $x->getContent(), $m)) $token = $m[1];
+    return $x;
+};
+$text = fn ($x) => preg_replace("/\s+/", " ", html_entity_decode(strip_tags((string) $x->getContent())));
+PHP;
+$page = json_decode((string) preg_replace('/^.*RESULT/s', '', $run($web.<<<'PHP'
+$d = $go("/admin/dashboard"); $live = $go("/admin/dashboard", "GET", [], ["X-Dashboard" => "1"]); $z = $go("/admin/integrations/zenhr");
+$links = []; $walk = function ($n) use (&$walk, &$links) { isset($n["children"]) ? array_map($walk, $n["children"]) : $links[] = $n["route"]; };
+app()->instance("request", Illuminate\Http\Request::create("https://at2.superfix.ae/admin/dashboard")); array_map($walk, App\Support\AdminMenu::groups()); array_push($links, ...array_column(App\Support\AdminMenu::shortcuts(), "route"));
+$bad = []; foreach (array_unique($links) as $l) { try { app("router")->getRoutes()->match(Illuminate\Http\Request::create($l)); } catch (Throwable $e) { $bad[] = $l; } }
+echo "RESULT".json_encode([$d->getStatusCode(), $text($d), str_contains($live->getContent(), "<html"), str_contains($text($live), "Terminals online"), $z->getStatusCode(), $text($z), count(array_unique($links)), $bad, $go("/admin/dashboard", "GET", [], [], false)->getStatusCode()]);
+PHP)), true);
+$lab->check('dashboard: offline terminal, refused punch and missing number are named', $page[0] === 200 && str_contains($page[1], '1 terminal offline') && str_contains($page[1], '1 punch refused by ZenHR') && str_contains($page[1], '1 employee number missing in ZenHR36466') && str_contains($page[1], '18 / 19'), $page[0]);
+$lab->check('it refreshes without the frame, and only for people who are signed in', $page[2] === false && $page[3] && $page[8] === 302, [$page[2], $page[3], $page[8]]);
+$lab->check('every link of the menu and every shortcut leads somewhere', $page[6] >= 43 && $page[7] === [], [$page[6], $page[7]]);
+$lab->check('ZenHR page: reason and next attempt', $page[4] === 200 && str_contains($page[5], 'Refused by ZenHR (422): Validation failed') && str_contains($page[5], 'Synthetic 31'));
+$post = fn (string $data, string $token = '$token') => $run($web.'$go("/admin/integrations/zenhr"); $x = $go("/admin/integrations/zenhr/decide", "POST", ["_token" => '.$token.'] + '.$data.'); echo $x->getStatusCode();');
+$post('["action" => "send", "keys" => ["'.$key.'"]]');
+$lab->check('without the tick nothing changes', $state("event_key='$key'") === ['failed' => 1]);
+$post('["action" => "send", "confirm" => 1, "badge" => "90031"]');
+$lab->check('a whole number can only be held, not sent or marked', $state("event_key='$key'") === ['failed' => 1]);
+$post('["action" => "recorded", "confirm" => 1, "keys" => ["'.$key.'"]]');
+$lab->check('"Already in ZenHR" settles the chosen punch', $state("event_key='$key'") === ['sent' => 1]);
+$post('["action" => "hold", "confirm" => 1, "badge" => "36466"]');
+$lab->check('"Do not send" stops the waiting for a number', $state("badge_number='36466'") === ['needs_review' => 1]);
 
 echo "\n{$lab->checks} checks, ".count($lab->failures)." failed\n";
 foreach ($lab->failures as $x) {

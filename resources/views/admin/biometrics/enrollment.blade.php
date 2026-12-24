@@ -18,7 +18,7 @@
 <div class="d-flex flex-wrap gap-3 mb-3 align-items-center">
     <strong>{{ $online->count() }} / {{ $devices->count() }} terminals ready</strong>
     <a href="{{ request()->fullUrl() }}">Refresh</a>
-    <a href="{{ route('admin.dashboard') }}#fingerprint-inbox">New fingerprints</a>
+    <a href="{{ route('admin.biometrics.new') }}">New fingerprints</a>
     <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>
 </div>
 @if($terminal && $ready && !\App\Services\EmployeeEnrollment::enabled($terminal))
@@ -35,7 +35,7 @@
         @if($trial['state']==='waiting') · Waiting for the next poll (up to 120 seconds) @endif
         @if($trial['state']==='sent') · Check the scanner. No automatic resend. @endif
         @if($trial['state']==='reply' && !$trial['upload']) · Reply only. Check the scanner. @endif
-        @if($trial['upload']) <a href="{{ route('admin.dashboard') }}#office-receipts">Review saved fingerprints</a> @endif
+        @if($trial['upload']) <a href="{{ route('admin.biometrics.new') }}#office-receipts">Review saved fingerprints</a> @endif
         @if($trial['state']==='unconfirmed') · Check the terminal before retrying. @endif
       </div>
     @endif
@@ -80,7 +80,7 @@
 @if(!$branches->has($source->id))
 <div class="alert alert-info">
     {{ $source->name }} · Last contact (UTC) {{ $source->last_seen?->copy()->utc()->format('Y-m-d H:i:s') ?? 'unknown' }}.
-    Office enrollment and fingerprint source. Review each saved version on the dashboard. No automatic distribution.
+    Office enrollment and fingerprint source. Review each saved version under New Fingerprints. No automatic distribution.
 </div>
 @endif
 @endforeach

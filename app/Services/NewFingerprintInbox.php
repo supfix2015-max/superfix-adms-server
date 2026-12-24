@@ -38,6 +38,13 @@ final class NewFingerprintInbox
                 ->whereColumn('r.version_hash','v.version_hash'));
     }
 
+    public function count(): int
+    {
+        $targets = $this->reviews->ready() ? $this->reviews->targets()->keyBy('id') : collect();
+
+        return $targets->isEmpty() ? 0 : $this->pending($targets)->count();
+    }
+
     public function dashboard(): ?array
     {
         try {
@@ -64,7 +71,7 @@ final class NewFingerprintInbox
             $row = $this->pending($targets)->where('v.id',$id)->where('v.version_hash',$hash)->first();
             if (!$row || ($actor!==null && (!$preview || (int)$row->device_id!==$preview['device']
                 || (string)$row->employee_code!==$preview['source'] || (int)$row->template_index!==$preview['slot']))) {
-                throw ValidationException::withMessages(['identity'=>'Fingerprint changed or reviewed. Refresh the dashboard.']);
+                throw ValidationException::withMessages(['identity'=>'Fingerprint changed or reviewed. Refresh the page.']);
             }
             return app(FingerprintIdentityService::class)->resolve($row,$mode,$code,$name,$actor);
         });
@@ -77,7 +84,7 @@ final class NewFingerprintInbox
             $targets = $this->reviews->targets()->keyBy('id');
             $row = $this->pending($targets)->where('v.id',$id)->where('v.version_hash',$hash)->first();
             if (!$row) {
-                throw ValidationException::withMessages(['version'=>'Fingerprint changed or already reviewed. Refresh the dashboard.']);
+                throw ValidationException::withMessages(['version'=>'Fingerprint changed or already reviewed. Refresh the page.']);
             }
             $ids = $targets->except([(int)$row->device_id])->keys()->sort()->values()->all();
             if ($approve && !$ids) {
