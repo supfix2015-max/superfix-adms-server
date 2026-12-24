@@ -5,7 +5,7 @@
 @section('content')
 @php
     $labels=[
-        'setup'=>'Check directory setup', 'queue_user'=>'Waiting for the terminal to request the employee',
+        'setup'=>'Stopped before anything was sent to the terminal', 'queue_user'=>'Waiting for the terminal to request the employee',
         'user_sent'=>'Employee sent · waiting for acknowledgment', 'queue_finger'=>'Employee accepted · waiting for next poll',
         'finger_sent'=>'Place the selected finger on the scanner when prompted',
         'await_upload'=>'Command accepted · waiting for the fingerprint upload',
@@ -174,8 +174,8 @@
         @if($state==='failed') · Return {{ $job->ack_code }} @endif
         @if($active)<div data-poll class="small">Checks every 5 seconds. Requests expire after 15 minutes. Do not start another capture.</div>@endif
     </div>
-    @if($active)
-        <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+    @if($active || $state==='setup')
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}"{!! $state==='setup' ? ' class="mb-3"' : '' !!}>
             @csrf
             <input type="hidden" name="job" value="{{ $job->id }}"><input type="hidden" name="confirm" value="1">
             <button class="btn btn-outline-secondary btn-sm" name="action" value="cancel">Cancel this request</button>

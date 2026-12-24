@@ -182,10 +182,13 @@ final class EmployeeEnrollment
         }));
     }
 
-    /** Frees the terminal for the next request. A finger that still arrives is stored for review as usual. */
+    /**
+     * Frees the terminal, or a number whose setup stopped early. A finger that still arrives is stored for review
+     * as usual, and a directory record that was already created stays and keeps the number in use.
+     */
     public function cancel(int $id): void
     {
-        $this->jobs()->where('id',$id)->whereIn('state',EnrollmentProtocol::ACTIVE)
+        $this->jobs()->where('id',$id)->whereIn('state',['setup',...EnrollmentProtocol::ACTIVE])
             ->update(['state'=>'cancelled','updated_at'=>now('UTC')]);
     }
 
@@ -239,7 +242,7 @@ final class EmployeeEnrollment
                         && $prior->employee_name===$name && (int)$prior->finger===$finger,'Registration changed.');
                     return $resume;
                 }
-                $this->check(!$prior && !$this->employee($code)->exists()
+                $this->check((!$prior || $prior->state==='cancelled') && !$this->employee($code)->exists()
                     && !$this->db()->table(DeviceEmployeeRegistrationService::TABLE)->where('employee_code',$code)->exists()
                     && !DB::connection('legacy_sqlsrv')->table('dbo.Employee')->where('BadgeNumber',$code)->exists()
                     && $this->vacant($code),'Employee ID or PIN already in use. No records changed.');

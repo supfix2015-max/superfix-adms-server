@@ -165,8 +165,31 @@ if (SqlServer::on()) {
     $add('880001', F::SRC, 7, 'Fresh Person');
     $src->poll();
     $ok($job()->state === 'received', 'a second finger for the same person');
-    $new('880002', 'Office Person', F::OFFICE);
-    $ok($office->poll() === null && (int) $f->db->selectOne("SELECT COUNT(*) c FROM dbo.Employee WHERE BadgeNumber='880002'")->c === 0, 'not through the office terminal, which is not in the original directory');
+    $people = fn (string $b) => (int) $f->db->selectOne('SELECT COUNT(*) c FROM dbo.Employee WHERE BadgeNumber=?', [$b])->c + (int) $f->db->selectOne('SELECT COUNT(*) c FROM adms.employees WHERE employee_id=?', [$b])->c;
+    $r = $new('880002', 'Office Person', F::OFFICE);
+    $ok($job()->state === 'setup' && $office->poll() === null && $people('880002') === 0 && str_contains($r->errors, 'does not accept new employees'), 'office terminal before the database allows it: '.$r->errors);
+    $new('880003', 'Second Person', F::OFFICE);
+    $page('POST', ['action' => 'cancel', 'job' => $job()->id]);
+    $ok($job()->state === 'cancelled', 'a request that stopped early can be cancelled');
+    SqlServer::apply('docs/sql/office-enrollment-source.sql');
+    SqlServer::apply('docs/sql/office-enrollment-source.sql');
+    $first = (int) $f->db->selectOne("SELECT id FROM adms.employee_enrollments WHERE badge='880002'")->id;
+    $page('POST', ['action' => 'resume', 'job' => $first]);
+    [$a, $b] = [$office->poll(), $office->poll()];
+    $j = $f->db->selectOne('SELECT * FROM adms.employee_enrollments WHERE id=?', [$first]);
+    $ok($a === "DATA UPDATE USERINFO PIN=880002\tName=Office Person\tPri=0" && str_starts_with((string) $b, 'ENROLL_FP PIN=880002') && $j->state === 'received' && $people('880002') === 2, 'after the script the stopped request resumes and finishes: '.$j->state);
+    $new('880003', 'Second Person', F::OFFICE);
+    $office->poll();
+    $office->poll();
+    $ok($job()->badge === '880003' && $job()->state === 'received', 'the cancelled number can be used again');
+    $ok($new('880003', 'Third Person', F::OFFICE)->errors !== '' && $people('880003') === 2, 'but not after the person exists');
+    $refused = false;
+    try {
+        SqlServer::pdo('adms_attendance_writer', SqlServer::password('adms_attendance_writer'))->exec("EXEC adms.register_device_employee @badge='880004',@name='X',@serial='UNKNOWN1'");
+    } catch (PDOException $e) {
+        $refused = str_contains($e->getMessage(), 'Invalid device employee registration');
+    }
+    $ok($refused && $people('880004') === 0, 'the database still refuses any other unknown terminal');
 } else {
     echo "  ----  creating a directory record needs the SQL Server procedure; run this suite with ADMS_SIM_SQLSRV\n";
 }

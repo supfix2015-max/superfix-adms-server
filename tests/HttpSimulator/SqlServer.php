@@ -133,6 +133,17 @@ GRANT INSERT ON dbo.Attendance TO adms_attendance_writer; GRANT INSERT ON dbo.Em
         }
     }
 
+    public static function password(string $user): string
+    {
+        return self::$login[$user];
+    }
+
+    /** Applies one more DBA script to the disposable database. */
+    public static function apply(string $file): void
+    {
+        self::script(self::pdo(), $file);
+    }
+
     private static function script(PDO $db, string $file): void
     {
         try {

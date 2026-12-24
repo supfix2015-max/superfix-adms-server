@@ -83,6 +83,7 @@ final class DeviceEmployeeRegistrationService
             $reason=match ($number) {
                 15517=>'Registration failed: SQL Server could not switch execution context. Ask the DBA to check the registration procedure.',
                 229=>'Registration failed: check the writer permission on the registration procedure.',
+                51072=>'Nothing was created: the database does not accept new employees from this terminal.',
                 default=>'Directory write could not be confirmed. Check the directory and registration status before retrying.',
             };
             throw ValidationException::withMessages(['registration'=>$reason]);
@@ -170,7 +171,11 @@ final class DeviceEmployeeRegistrationService
 
     public function createReviewed(Device $device,string $code,string $name,int $actor,bool $newOnly=false): void
     {
-        if (!$this->registered($device) || !self::writableName($name) || !$this->ready()) {
+        // The office terminal is not in the original directory. The database names it as an allowed source too
+        // (docs/sql/office-enrollment-source.sql); without that script the procedure still refuses.
+        $source=$this->registered($device) || (!$device->trashed() && $device->serial_number===EmployeeEnrollment::OFFICE_SERIAL
+            && TerminalRegistry::allows($device->serial_number,'enrollment'));
+        if (!$source || !self::writableName($name) || !$this->ready()) {
             throw ValidationException::withMessages(['registration'=>'Verify the device, badge and employee name.']);
         }
         $key=['device_id'=>$device->id,'employee_code'=>$code];
