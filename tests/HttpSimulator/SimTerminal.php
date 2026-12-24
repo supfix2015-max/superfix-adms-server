@@ -32,6 +32,8 @@ final class SimTerminal
     public string $token = '';
     /** Runs after a command was executed, to model somebody using the terminal meanwhile. */
     public ?\Closure $after = null;
+    /** What the person at the scanner does when asked for a finger: ok | walk_away (error reply) | silent (no reply at all). */
+    public string $person = 'ok';
     /** Every change of memory made by a server command: [verb, pin, existed before]. */
     public array $writes = [];
 
@@ -145,6 +147,9 @@ final class SimTerminal
             return $m[2];
         }
         [$code, $uploads] = $this->execute($m[2]);
+        if ($code === PHP_INT_MIN) {
+            return $m[2];
+        }
         $ack = ['reply', [$m[1], $code]];
         $sends = array_map(fn ($u) => ['post', $u], $uploads);
         $all = match ($fault) {
@@ -206,6 +211,18 @@ final class SimTerminal
             }
 
             return [0, array_map(fn ($k) => ['OPERLOG', $this->printLine(...explode(':', (string) $k))], array_keys($this->prints))];
+        }
+        if ($verb === 'ENROLL_FP') {
+            if ($this->person === 'silent') {
+                return [PHP_INT_MIN, []];
+            }
+            if ($this->person !== 'ok' || ! isset($this->users[$f['PIN']]) || (isset($this->prints[$slot]) && $f['OVERWRITE'] !== '1')) {
+                return [-4, []];
+            }
+            $this->writes[] = ['ENROLL_FP', $slot, isset($this->prints[$slot])];
+            $this->prints[$slot] = Harness::template(5000 + count($this->writes));
+
+            return [0, [['OPERLOG', $this->printLine($f['PIN'], $f['FID'])]]];
         }
         if ($verb === 'DATA UPDATE USERINFO') {
             $this->writes[] = ['USERINFO', $f['PIN'], isset($this->users[$f['PIN']])];

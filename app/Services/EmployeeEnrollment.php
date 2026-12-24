@@ -55,9 +55,25 @@ final class EmployeeEnrollment
 
     public function authorized(Request $request,Device $device,bool $token): bool
     {
-        if (!self::enabled($device) || !self::secure($request)) return false;
+        if (!self::enabled($device)) return false;
         $reason=null;
-        return FingerprintScan::trusted($this->review->authorizationMode($request,$device,$token,$reason,true));
+        return (self::secure($request) && FingerprintScan::trusted($this->review->authorizationMode($request,$device,$token,$reason,true)))
+            || self::plain($request,$device);
+    }
+
+    /**
+     * Terminals limited to HTTP. The serial number is not proof of identity, so this path may only
+     * open the scanner prompt an operator asked for. Templates are never sent through it.
+     */
+    public static function plain(Request $request,Device $device): bool
+    {
+        $serial=(string)$device->serial_number;
+        $sent=$request->query('SN') ?? $request->query('sn');
+        return config('zkteco.enrollment_http',false) && self::enabled($device)
+            && TerminalRegistry::allows($serial,'fingerprints')
+            && strcasecmp($request->getHost(),(string)config('adms_instance.device_host'))===0
+            && is_string($sent) && hash_equals($serial,$sent)
+            && FingerprintHttpChannel::sourceIp($request)!==null;
     }
 
     private function key(Device $d): string { return 'enroll-auth:'.$d->id.':'.hash('sha256',$d->serial_number); }
@@ -65,6 +81,12 @@ final class EmployeeEnrollment
     public function online(Device $d): bool
     {
         return self::enabled($d) && $d->status===Device::STATUS_ACTIVE && Cache::store('file')->has($this->key($d));
+    }
+
+    /** 'https' for a verified encrypted poll, 'http' for a terminal that can only be prompted, null when not online. */
+    public function connection(Device $d): ?string
+    {
+        return $this->online($d) ? Cache::store('file')->get($this->key($d)) : null;
     }
 
     private function check(bool $ok,string $message): void
@@ -108,6 +130,65 @@ final class EmployeeEnrollment
             && DeviceEmployeeRegistrationService::sameName($id['directory'][0],$job->employee_name);
     }
 
+    /** What the directories say about an existing employee, before an operator adds a finger. */
+    public function lookup(string $badge): ?array
+    {
+        $id=$this->inventory->identities([$badge])[$badge] ?? [];
+        if (empty($id['directory'])) return null;
+        $used=EmployeeBiometric::query()->where('employee_code',$badge)->where('biometric_type','fingerprint')
+            ->pluck('template_index')->map(fn($v)=>(int)$v)->all();
+        foreach (FingerprintReport::load()['slots'] ?? [] as $key=>$copies) {
+            if (str_starts_with($key,$badge.':')) $used[]=(int)substr($key,strlen($badge)+1);
+        }
+        $used=array_values(array_unique($used));
+        sort($used);
+        return ['badge'=>$badge,'name'=>$id['directory'][0],'label'=>self::label($id['directory'][0]),
+            'issue'=>FingerprintApproval::reason($badge,$id),'used'=>$used,'free'=>array_values(array_diff(range(0,9),$used))];
+    }
+
+    /** The name as the job table and the terminal protocol accept it. Never written back to a directory. */
+    public static function label(string $name): string
+    {
+        return trim(substr(trim(preg_replace('/[^A-Za-z0-9 ._-]+/u','_',$name) ?: '_'),0,40));
+    }
+
+    /** Existing employee: one unambiguous directory record that still carries the name the operator confirmed. */
+    private function known(object $job): bool
+    {
+        $id=$this->inventory->identities([$job->badge])[$job->badge] ?? [];
+        return FingerprintApproval::reason($job->badge,$id)===''
+            && DeviceEmployeeRegistrationService::sameName(self::label($id['directory'][0]),$job->employee_name);
+    }
+
+    /**
+     * Adds one finger to an employee who is already in the directory. Only the prompt is sent: no name,
+     * no privilege and no directory record changes, and a finger that is already stored is left alone.
+     */
+    public function addFinger(Device $d,string $badge,string $name,int $finger,int $actor): int
+    {
+        $this->check($this->online($d),'Wait for the next poll from the chosen terminal.');
+        return Cache::store('file')->lock('office-register:'.$badge,90)->block(5,fn () => $this->db()->transaction(function () use ($d,$badge,$name,$finger,$actor) {
+            Device::query()->whereKey($d->id)->lockForUpdate()->firstOrFail();
+            $person=$this->lookup($badge);
+            $this->check($person!==null,'No directory record for this ID.');
+            $this->check($person['issue']==='','Resolve this employee first: '.$person['issue'].'.');
+            $this->check(hash_equals($person['label'],$name),'The employee name changed. Look the employee up again.');
+            $this->check(in_array($finger,$person['free'],true),"Finger $finger is already stored for this employee. Choose another one.");
+            $this->check(!$this->active($d)->exists() && !$this->busy($d),'Terminal busy. Finish the current scan or enrollment first.');
+            $this->check(!$this->jobs()->where('badge',$badge)->whereIn('state',EnrollmentProtocol::ACTIVE)
+                ->where('created_epoch','>',time()-EnrollmentProtocol::TTL)->exists(),'This employee has an open request on another terminal.');
+            return (int)$this->jobs()->insertGetId(['badge'=>$badge,'employee_name'=>$name,'device_id'=>$d->id,
+                'serial'=>$d->serial_number,'finger'=>$finger,'state'=>'queue_finger','created_by'=>$actor,'created_epoch'=>time()]);
+        }));
+    }
+
+    /** Frees the terminal for the next request. A finger that still arrives is stored for review as usual. */
+    public function cancel(int $id): void
+    {
+        $this->jobs()->where('id',$id)->whereIn('state',EnrollmentProtocol::ACTIVE)
+            ->update(['state'=>'cancelled','updated_at'=>now('UTC')]);
+    }
+
     public function officePinFree(string $pin): bool
     {
         return in_array($pin,OfficeEnrollmentTest::CANDIDATES,true)
@@ -137,7 +218,7 @@ final class EmployeeEnrollment
     {
         $s=app(FingerprintScan::class)->state($d);
         $r=app(DeviceRosterPreviewService::class)->state($d->serial_number);
-        return ($r && $r['status']!=='closed') || FingerprintScan::windowOpen($s)
+        return ($r && $r['status']!=='closed') || FingerprintScan::windowOpen($s) || FingerprintHttpProbe::state($d)!==null
             || ($s && (!$s['sent'] || time()-max($s['sent'],$s['last'])<120))
             || $this->db()->table(FingerprintReviewService::TABLE)->where('target_device_id',$d->id)
                 ->whereIn('state',['sent_fp','sent_user'])->exists();
@@ -145,7 +226,7 @@ final class EmployeeEnrollment
 
     public function start(Device $d,string $code,string $name,int $finger,int $actor,?int $resume=null): int
     {
-        $this->check($this->online($d),'Wait for a verified HTTPS poll from the chosen terminal.');
+        $this->check($this->online($d),'Wait for the next poll from the chosen terminal.');
         $this->check(!FingerprintApproval::excluded($code),'This badge is excluded.');
         return Cache::store('file')->lock('office-register:'.$code,90)->block(5,function () use ($d,$code,$name,$finger,$actor,$resume) {
             $id=$this->db()->transaction(function () use ($d,$code,$name,$finger,$actor,$resume) {
@@ -187,16 +268,17 @@ final class EmployeeEnrollment
         $this->jobs()->where('id',$id)->update($values+['updated_at'=>now('UTC')]);
     }
 
-    public function poll(Device $d): ?string
+    public function poll(Device $d,bool $secure=true): ?string
     {
         if (!$this->ready() || !$this->review->ready()) return null;
-        Cache::store('file')->put($this->key($d),true,180);
+        Cache::store('file')->put($this->key($d),$secure?'https':'http',180);
         if (!$this->active($d)->exists()) return null;
         return $this->db()->transaction(function () use ($d) {
             $job=$this->active($d)->lockForUpdate()->first();
             if (!$job) return null;
             if (!in_array($job->state,['queue_user','queue_finger'],true)) return 'OK';
-            if ($this->sources($this->review->targets())->get($d->id)?->serial_number!==$job->serial || !$this->matches($job)
+            if ($this->sources($this->review->targets())->get($d->id)?->serial_number!==$job->serial
+                || !($job->state==='queue_user'?$this->matches($job):$this->known($job))
                 || !$this->vacant($job->badge,(int)$job->finger) || $this->busy($d)) {
                 $this->save($job->id,['state'=>'held']);
                 return 'OK';
@@ -232,9 +314,9 @@ final class EmployeeEnrollment
                     || (string)$row['template_index']!==(string)$job->finger) continue;
                 $value=(string)$row['template_data'];
                 $source=EmployeeBiometric::query()->where('device_id',$d->id)->where('sync_key',$row['sync_key'])->first();
-                if (!$source || !$source->employee_id || $source->is_valid===false || !$value
+                if (!$source || $source->is_valid===false || !$value
                     || strlen($value)>65536 || base64_decode($value,true)===false
-                    || !hash_equals((string)$source->template_data,$value) || !$this->matches($job)) {
+                    || !hash_equals((string)$source->template_data,$value) || !$this->known($job)) {
                     $this->save($job->id,['state'=>'held']);
                     return;
                 }
@@ -262,7 +344,7 @@ final class EmployeeEnrollment
             ->where('template_index',(string)$job->finger)->pluck('device_id')->all();
         $targets=[];
         foreach ($devices as $device) {
-            if ((int)$device->id===(int)$job->device_id || !$this->online($device)
+            if ((int)$device->id===(int)$job->device_id || $this->connection($device)!=='https'
                 || isset($saved['slots'][$key][$device->id]) || in_array($device->id,$prior) || in_array($device->id,$existing)) continue;
             $scan=app(FingerprintScan::class)->state($device);
             if (isset($scan['reported'][$key]) || isset($scan['seen'][$key]) || $this->busy($device)) continue;

@@ -131,7 +131,7 @@
     <td>{{ $item['info']['users'] ?? '—' }}</td><td>{{ $item['info']['prints'] ?? '—' }}</td>
     <td>{{ $item['push']['version'] }} · {{ $item['push']['key'] }}<br><small>{{ $item['push']['init_at'] }}</small></td>
     <td>{{ $item['push']['token'] }}<br><small>{{ $item['push']['transport'] }} · {{ $item['push']['poll_at'] }}</small></td>
-    <td>{{ $d && $item['original'] && app(\App\Services\EmployeeEnrollment::class)->online($d)?'Verified poll':'Unavailable' }}</td>
+    <td>{{ $d ? (['https'=>'Verified poll','http'=>'Ready · HTTP'][app(\App\Services\EmployeeEnrollment::class)->connection($d)] ?? 'Unavailable') : 'Unavailable' }}</td>
     <td><a class="btn btn-outline-primary btn-sm" href="{{ route('admin.biometrics.devices',['serial'=>$item['serial']]) }}">{{ $item['state']==='pending'?'Review':'Manage' }}</a></td>
 </tr>
 @empty

@@ -210,7 +210,7 @@ class ZKTecoService
                 try {
                     $enrollment=app(EmployeeEnrollment::class);
                     if ($enrollment->authorized($request,$device,$this->hasAuthenticatedDeviceToken($request,$device))) {
-                        $command=$enrollment->poll($device);
+                        $command=$enrollment->poll($device,EmployeeEnrollment::secure($request));
                         if ($command!==null) {
                             $this->finishRawLog($rawLog,'processed',$command==='OK'?0:1,['mode'=>'office_enrollment']);
                             return $command."\r\n";

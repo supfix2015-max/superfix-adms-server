@@ -54,7 +54,7 @@ final class HiliFingerprintCheck
                 'scan'=>!$scan?'No recent scan':(!empty($scan['invalid'])?'Invalid scan':self::compare($source,$digests)),
                 'scan_time'=>empty($scan['last'])?null:gmdate('Y-m-d H:i:s',(int)$scan['last']),
                 'scan_label'=>FingerprintScan::label($scan),
-                'enrollment'=>app(EmployeeEnrollment::class)->online($device)?'Verified':'Not verified',
+                'enrollment'=>app(EmployeeEnrollment::class)->connection($device)==='https'?'Verified':'Not verified',
             ];
         } catch (\Throwable) {
             return null;

@@ -1,7 +1,7 @@
 @extends('admin.layout')
 @section('title','Employee Enrollment')
 @section('page_title','Employee Enrollment')
-@section('page_subtitle','Register a new employee, capture one finger at the selected branch, then review delivery.')
+@section('page_subtitle','Choose an employee, a terminal and a finger. The terminal then asks for the finger.')
 @section('content')
 @php
     $labels=[
@@ -11,11 +11,12 @@
         'await_upload'=>'Command accepted · waiting for the fingerprint upload',
         'await_ack'=>'Fingerprint received · waiting for device acknowledgment',
         'received'=>'Fingerprint received and acknowledged', 'held'=>'Held for review · check identity, device and existing fingers',
-        'failed'=>'Terminal rejected the command', 'expired'=>'Timed out · check the device and inbox before taking further action',
+        'cancelled'=>'Cancelled · a finger that still arrives is stored for review',
+        'failed'=>'The terminal reported that this did not succeed. Check that the employee exists on it, then try again', 'expired'=>'Timed out · check the device and inbox before taking further action',
     ];
 @endphp
 <div class="d-flex flex-wrap gap-3 mb-3 align-items-center">
-    <strong>{{ $online->count() }} / {{ $devices->count() }} verified terminals</strong>
+    <strong>{{ $online->count() }} / {{ $devices->count() }} terminals ready</strong>
     <a href="{{ request()->fullUrl() }}">Refresh</a>
     <a href="{{ route('admin.dashboard') }}#fingerprint-inbox">New fingerprints</a>
     <a href="{{ route('admin.biometrics.review',['tab'=>'sync']) }}">Delivery status</a>
@@ -73,7 +74,7 @@
 @if(!config('zkteco.enrollment_dispatch') || !config('zkteco.enrollment_serials'))
 <div class="alert alert-warning">Employee registration is disabled. Configure the enrollment permission and terminal allowlist. General device commands can stay off.</div>
 @elseif($online->isEmpty())
-<div class="alert alert-info">Waiting for an allowed device to poll over HTTPS with a valid device token or verified branch address. Serial previews cannot start enrollment.</div>
+<div class="alert alert-info">{{ $plain ? 'Waiting for the next contact from an allowed terminal. This usually takes less than a minute.' : 'Waiting for an allowed device to poll over HTTPS with a valid device token or verified branch address. Serial previews cannot start enrollment.' }}</div>
 @endif
 @foreach($devices as $source)
 @if(!$branches->has($source->id))
@@ -85,8 +86,46 @@
 @endforeach
 <div class="row g-3">
 <section class="col-lg-5">
+<div class="card p-3 mb-3" id="existing-employee">
+    <h5>Existing employee · add a finger</h5>
+    <form method="get" action="{{ route('admin.biometrics.enrollment') }}" class="d-flex gap-2 mt-2">
+        <input class="form-control" name="lookup" aria-label="Employee ID" placeholder="Employee ID" required inputmode="numeric" pattern="[1-9][0-9]{0,23}" value="{{ $lookup }}">
+        <button class="btn btn-outline-primary">Find</button>
+    </form>
+    @if($lookup!=='' && !$person)
+        <div class="alert alert-warning mt-3 mb-0">No directory record for {{ $lookup }}. Use the new employee form below.</div>
+    @elseif($person)
+        <div class="mt-3"><strong>{{ $person['badge'] }} · {{ $person['name'] }}</strong><br>
+            <small>Fingers already stored: {{ $person['used'] ? implode(', ',$person['used']) : 'none' }}</small></div>
+        @if($person['issue']!=='')
+        <div class="alert alert-warning mt-2 mb-0">{{ $person['issue'] }}. Resolve this in the approval center first.</div>
+        @elseif(!$person['free'])
+        <div class="alert alert-warning mt-2 mb-0">All ten finger slots are already stored. Nothing is replaced from here.</div>
+        @else
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+            @csrf
+            <input type="hidden" name="badge" value="{{ $person['badge'] }}">
+            <input type="hidden" name="person" value="{{ $person['label'] }}">
+            <label class="form-label mt-3" for="existing-terminal">Terminal where the employee is standing</label>
+            <select class="form-select" name="device" id="existing-terminal" required>
+                <option value="">Choose a terminal</option>
+                @foreach($devices as $d)
+                <option value="{{ $d->id }}" @disabled(!$online->has($d->id))>{{ $d->name }} · {{ $d->serial_number }}{{ $online->has($d->id) ? '' : ' · not ready' }}</option>
+                @endforeach
+            </select>
+            <label class="form-label mt-3" for="existing-finger">Finger slot</label>
+            <select class="form-select" name="finger" id="existing-finger" required>
+                @foreach($person['free'] as $finger)<option value="{{ $finger }}">FID {{ $finger }}</option>@endforeach
+            </select>
+            <label class="d-block my-3"><input type="checkbox" required name="confirm" value="1"> This is the right person and they are at the terminal.</label>
+            <button class="btn btn-primary" name="action" value="add_finger" @disabled($online->isEmpty())>Ask for the finger</button>
+            <p class="small mt-2 mb-0">The employee must already exist on that terminal. Stored fingers, names and privileges are not changed.</p>
+        </form>
+        @endif
+    @endif
+</div>
 <div class="card p-3">
-    <h5>1. Employee &amp; terminal</h5>
+    <h5>New employee</h5>
     <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
         @csrf
         <label class="form-label mt-2" for="badge">Employee ID / device PIN</label>
@@ -96,7 +135,7 @@
         <small>Up to 40 Latin characters, digits, spaces, dots, hyphens or underscores.</small>
         <label class="form-label d-block mt-3" for="terminal">Branch / device</label>
         <select class="form-select" name="device" id="terminal" required>
-            <option value="">Choose a verified terminal</option>
+            <option value="">Choose a terminal</option>
             @foreach($devices as $d)
             <option value="{{ $d->id }}" @disabled(!$online->has($d->id)) @selected(old('device')==$d->id)>
                 {{ $d->name }} · {{ $d->serial_number }} {{ $branches->has($d->id) ? '' : '· enrollment and source' }}
@@ -125,7 +164,7 @@
 </section>
 <section class="col-lg-7" id="enrollment-progress" aria-live="polite">
 <div class="card p-3">
-    <h5>2. Live enrollment status</h5>
+    <h5>Live enrollment status</h5>
     @if($job)
     <div class="my-2"><strong>{{ $job->badge }} · {{ $job->employee_name }}</strong><br>
         {{ $devices->get($job->device_id)?->name }} · {{ $job->serial }} · FID {{ $job->finger }}
@@ -135,6 +174,13 @@
         @if($state==='failed') · Return {{ $job->ack_code }} @endif
         @if($active)<div data-poll class="small">Checks every 5 seconds. Requests expire after 15 minutes. Do not start another capture.</div>@endif
     </div>
+    @if($active)
+        <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
+            @csrf
+            <input type="hidden" name="job" value="{{ $job->id }}"><input type="hidden" name="confirm" value="1">
+            <button class="btn btn-outline-secondary btn-sm" name="action" value="cancel">Cancel this request</button>
+        </form>
+    @endif
     @if($state==='setup')
         <form method="post" action="{{ route('admin.biometrics.enrollment') }}">
             @csrf
@@ -144,7 +190,7 @@
         </form>
     @endif
     <hr>
-    <h5>3. Branch distribution</h5>
+    <h5>Branch distribution</h5>
     @if($targets)
         <p>Send the employee record and finger {{ $job->finger }} to {{ count($targets) }} eligible branches. Only recently verified terminals without a known copy or prior decision are listed.</p>
         <div class="d-flex flex-wrap gap-2 mb-3">
@@ -160,7 +206,7 @@
             <button class="btn btn-success" name="action" value="approve">Approve &amp; Sync All Branches</button>
         </form>
     @elseif($state==='received')
-        <p>No additional eligible destinations. Check delivery status, terminal verification and identity conflicts. Refresh when more devices connect.</p>
+        <p>{{ $plain ? 'Saved on the server and on this terminal only. Sending it to other branches is not open for HTTP terminals yet.' : 'No additional eligible destinations. Check delivery status, terminal verification and identity conflicts. Refresh when more devices connect.' }}</p>
     @else
         <p>Approval becomes available after a successful device reply and a matching fingerprint upload.</p>
     @endif

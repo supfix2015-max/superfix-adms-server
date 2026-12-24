@@ -63,6 +63,8 @@ return [
     // Compatibility exception, NOT device authentication. Explicit serials only, off by default.
     'enrollment_dispatch' => filter_var(env('ZKTECO_ENROLLMENT_DISPATCH', false), FILTER_VALIDATE_BOOLEAN),
     'enrollment_serials' => array_values(array_filter(array_map('trim',explode(',',(string)env('ZKTECO_ENROLLMENT_SERIALS',''))))),
+    // Lets listed terminals without HTTPS show the enrollment prompt. It never opens fingerprint distribution.
+    'enrollment_http' => filter_var(env('ZKTECO_ENROLLMENT_HTTP', false), FILTER_VALIDATE_BOOLEAN),
     'fingerprint_review_serial_only' => filter_var(env('ZKTECO_FINGERPRINT_REVIEW_SERIAL_ONLY', false), FILTER_VALIDATE_BOOLEAN),
     'fingerprint_review_serial_only_serials' => array_values(array_filter(array_map('trim', explode(',', (string) env('ZKTECO_FINGERPRINT_REVIEW_SERIAL_ONLY_SERIALS', ''))))),
     'fingerprint_review_dispatch' => filter_var(env('ZKTECO_FINGERPRINT_REVIEW_DISPATCH', false), FILTER_VALIDATE_BOOLEAN),

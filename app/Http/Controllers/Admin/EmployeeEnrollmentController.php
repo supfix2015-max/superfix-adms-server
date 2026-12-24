@@ -24,7 +24,7 @@ final class EmployeeEnrollmentController extends Controller
         $route='admin.biometrics.enrollment';
         if ($request->isMethod('post')) {
             abort_unless($ready,409);
-            $action=$request->validate(['action'=>'required|in:start,resume,approve,office_test,office_cancel','confirm'=>'accepted'])['action'];
+            $action=$request->validate(['action'=>'required|in:start,resume,approve,add_finger,cancel,office_test,office_cancel','confirm'=>'accepted'])['action'];
             try {
                 if ($action==='office_test' || $action==='office_cancel') {
                     abort_unless($terminal,404);
@@ -42,6 +42,20 @@ final class EmployeeEnrollmentController extends Controller
                     $count=$service->approve((int)$data['job'],$actor,$data['stamp']);
                     return redirect()->route($route,['job'=>$data['job']])->with('success',
                         "$count branch decisions recorded. Follow delivery status for holds and acknowledgments.");
+                }
+                if ($action==='cancel') {
+                    $job=(int)$request->validate(['job'=>'required|integer|min:1'])['job'];
+                    $service->cancel($job);
+                    logger()->info('Enrollment request cancelled',['actor'=>$actor,'job'=>$job]);
+                    return redirect()->route($route,['job'=>$job]);
+                }
+                if ($action==='add_finger') {
+                    $data=$request->validate(['badge'=>['required','string','regex:/^[1-9][0-9]{0,23}$/D'],'person'=>'required|string|max:40',
+                        'device'=>'required|integer|min:1','finger'=>'required|integer|between:0,9']);
+                    $device=$devices->get($data['device']);
+                    abort_unless($device,404);
+                    $id=$service->addFinger($device,$data['badge'],$data['person'],(int)$data['finger'],$actor);
+                    return redirect()->route($route,['job'=>$id])->with('success','Request queued. The terminal opens the prompt at its next contact.');
                 }
                 if ($action==='resume') {
                     $job=$service->jobs()->where('id',$request->validate(['job'=>'required|integer|min:1'])['job'])->firstOrFail();
@@ -63,7 +77,9 @@ final class EmployeeEnrollmentController extends Controller
                 return redirect()->route($route)->with('error','Database operation could not be confirmed. Review recent requests and both directories before retrying.');
             }
         }
-        $request->validate(['job'=>'nullable|integer|min:1']);
+        $request->validate(['job'=>'nullable|integer|min:1','lookup'=>['nullable','string','regex:/^[1-9][0-9]{0,23}$/D']]);
+        $lookup=$ready?(string)$request->input('lookup',''):'';
+        $person=$lookup!==''?$service->lookup($lookup):null;
         $recent=$ready?$service->jobs()->latest('id')->limit(15)->get():collect();
         $job=$ready && $request->filled('job')?$service->jobs()->where('id',$request->input('job'))->firstOrFail():$recent->first();
         $state=$job?->state;
@@ -78,9 +94,10 @@ final class EmployeeEnrollmentController extends Controller
             catch (\Throwable) { logger()->warning('Office test number check unavailable'); }
         }
         $online=$devices->filter(fn($d)=>$service->online($d));
+        $plain=(bool)config('zkteco.enrollment_http',false);
         $targets=$job?$service->destinations($job,$branches):[];
         $stamp=$targets?$service->stamp($actor,$job,$targets):'';
-        return response()->view('admin.biometrics.enrollment',compact('testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
+        return response()->view('admin.biometrics.enrollment',compact('lookup','person','plain','testPin','trial','terminal','ready','branches','devices','recent','job','state','active','online','targets','stamp'))
             ->header('Cache-Control','private, no-store');
     }
 }
