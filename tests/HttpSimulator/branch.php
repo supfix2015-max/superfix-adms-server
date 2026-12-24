@@ -149,7 +149,7 @@ $ok(str_contains($page()->text, '3 / 3 branches have this finger') && str_contai
 $verbs = array_merge(...array_map(fn ($t) => $t->wire, array_values($branches)));
 $ok(! array_filter($verbs, fn ($c) => preg_match('/DATA QUERY (USERINFO|FINGERTMP)\s*$/', $c)), 'no terminal was asked for its complete lists');
 $most = max(array_map(fn ($t) => count($t->wire), $branches));
-$ok($most <= 12, "at most $most commands per terminal, the first time included");
+$ok($most <= 13, "at most $most commands per terminal, the first time included");
 $ok($impostor->writes === [] && ! array_filter($impostor->wire, fn ($c) => ! str_contains($c, 'DATA QUERY FINGERTMP')) && count($impostor->wire) > 0, 'the impostor got '.count($impostor->wire).' questions and never a name or a template');
 $ok($f->job($old)->state === 'pending_fp' && $f->job($old)->last_result === null, 'an approval from before the switch was not released');
 $clear();
@@ -159,7 +159,7 @@ $j = $enroll('990021', 3);
 $clear();
 $approve($j);
 $n = $finish();
-$ok($open() === 0 && $src->prints['990021:3'] === $office->prints['990021:3'] && count($src->wire) === 5, "$n rounds, ".count($src->wire).' commands: '.implode(', ', $f->verbs($src)));
+$ok($open() === 0 && $src->prints['990021:3'] === $office->prints['990021:3'] && count($src->wire) === 7, "$n rounds, ".count($src->wire).' commands: '.implode(', ', $f->verbs($src)));
 
 $office->user('990051', F::name('990051'));
 $j = $enroll('990051', 3);
@@ -230,6 +230,34 @@ foreach (['lose_upload', 'lose_ack', 'lose_command', 'lose_both', 'ack_first', '
     $ok(count(array_filter(array_keys($branches), fn ($sn) => $state($sn, $pin)->state === 'done')) === 3 && $src->users[$pin]['pri'] === 14 && ! array_filter($src->writes, fn ($w) => $w[0] === 'USERINFO'), "$fault: $first".($left ? ', finished with the retry button' : ''));
 }
 
+// The terminal sends its answer long after it said "done". By then the server had concluded that nobody is there.
+$pin = '990060';
+$office->user($pin, F::name($pin));
+$src->user($pin, F::name($pin), 14);
+$j = $enroll($pin, 4);
+$clear();
+$src->faults = ['late_upload', '', 'late_upload'];
+$approve($j, $f->id[F::SRC]);
+$phases = [];
+for ($i = 0; $i < 90 && $open(); $i++) {
+    $round();
+    $phases[] = $p = FingerprintHttpDelivery::tag($state(F::SRC, $pin)->last_result)['phase'];
+    if (in_array($p, ['pre', 'clear'], true) && $src->held) {
+        $src->flush();
+    }
+}
+$ok(in_array('pre', $phases, true) && $state(F::SRC, $pin)->state === 'done' && $src->users[$pin]['pri'] === 14 && $src->writes === [['FINGERTMP', "$pin:4", false]], 'an answer that comes too late still prevents a new user record: '.implode(' ', array_unique($phases)));
+$pin = '990061';
+$office->user($pin, F::name($pin));
+$j = $enroll($pin, 4);
+$clear();
+$keep = $src->users;
+$src->users = [];
+$approve($j, $f->id[F::SRC]);
+$finish(120);
+$ok($state(F::SRC, $pin)->state === 'failed' && $src->writes === [], 'a control question without an answer: nothing is written, '.$state(F::SRC, $pin)->last_result);
+$src->users = $keep;
+
 echo "\n[6] Terminals that cannot be trusted or understood\n";
 $ident = fn (string $sn) => Cache::store('file')->forget('fp-http-identity:'.$f->id[$sn]);
 $j = $enroll('990024', 5);
@@ -247,17 +275,18 @@ $finish();
 $ok($state(F::SRC, '990024')->state === 'done', 'an hour later it is asked again and finishes');
 $learn = fn () => $f->db->update("UPDATE adms.device_registry_events SET event_name='x' WHERE event_name LIKE 'fp_http_answers%'");
 $learn();
-$src->nobody = 0;
+$src->nobody = -10;
 $dst->ignoresPin = true;
 $j = $enroll('990025', 5);
 $dst->user('990025', F::name('990025'), 14);
 $clear();
 $approve($j);
 $finish(80);
-$ok($state(F::SRC, '990025')->state === 'failed' && $src->writes === [], 'answers yes and no alike: '.$state(F::SRC, '990025')->last_result);
+$ok($state(F::SRC, '990025')->state === 'done' && ! array_filter($src->wire, fn ($c) => substr_count($c, 'PIN=990025') && str_contains($c, 'QUERY USERINFO')) === false
+    && count(array_filter($src->wire, fn ($c) => str_contains($c, 'QUERY USERINFO PIN=990025'))) === 1, 'firmware with its own code for "not here" is asked once: '.$state(F::SRC, '990025')->last_result);
 $ok($state(F::DST, '990025')->state === 'done' && $dst->writes === [['FINGERTMP', '990025:5', false]] && $dst->users['990025']['pri'] === 14, 'lists everybody: enough for an employee who is on it');
 $ok($state(F::OTHER, '990025')->state === 'done', 'third branch as usual');
-[$src->nobody, $dst->ignoresPin] = [-10, false];
+[$src->nobody, $dst->ignoresPin] = [0, false];
 $learn();
 $src->emptyCode = 0;
 $pin = '990050';

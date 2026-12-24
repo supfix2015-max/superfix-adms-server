@@ -19,7 +19,7 @@ final class FingerprintHttpChannel
     private const JOBS = 1300000000;
     private const PROBES = 1395000000;
     private const END = 1400000000;
-    public const PHASES = ['ros' => 0, 'pre' => 1, 'usr' => 2, 'fp' => 3, 'rb' => 4, 'ask' => 5];
+    public const PHASES = ['ros' => 0, 'pre' => 1, 'usr' => 2, 'fp' => 3, 'rb' => 4, 'ask' => 5, 'ctl' => 6, 'chk' => 7];
     public const STEPS = ['read' => 0, 'roster' => 1, 'empty' => 2, 'user' => 3];
     /** Runs above this number are questions of TerminalIdentity. */
     public const QUESTIONS = 1200000;

@@ -21,9 +21,14 @@ final class TerminalUserQuestion
         return Cache::store('file')->get(self::key($device));
     }
 
-    public function open(Device $device, string $owner, string $pin, ?string $name): string
+    /** $about: the person the owner really wants to know about, when this question is only a control. */
+    public function open(Device $device, string $owner, string $pin, ?string $name, ?string $about = null): string
     {
-        Cache::store('file')->put(self::key($device), ['owner' => $owner, 'pin' => $pin, 'name' => $name, 'at' => time(),
+        $last = $this->state($device);
+        $about ??= $pin;
+        // An answer that arrives late still counts for as long as the same owner is asking.
+        $found = $last && $last['owner'] === $owner && $last['about'] === $about ? $last['found'] : null;
+        Cache::store('file')->put(self::key($device), ['owner' => $owner, 'pin' => $pin, 'name' => $name, 'at' => time(), 'about' => $about, 'found' => $found,
             'user' => null, 'others' => 0, 'code' => null, 'acked' => null], 1800);
 
         return "DATA QUERY USERINFO PIN=$pin";
@@ -69,7 +74,7 @@ final class TerminalUserQuestion
             return null;
         }
         $lines = $others = 0;
-        $user = null;
+        $user = $found = null;
         $only = true;
         foreach (preg_split('/\r?\n/', $body) as $line) {
             if (trim($line) === '') {
@@ -82,19 +87,25 @@ final class TerminalUserQuestion
             }
             $lines++;
             // 007 and 7 count as one number: the cautious reading when absence matters.
-            if (ltrim(trim($m[1]), '0') !== ltrim($s['pin'], '0')) {
+            $pin = ltrim(trim($m[1]), '0');
+            preg_match('/\tName *= *([^\t]*)/i', $line, $name);
+            $entry = ['same' => self::fits(trim($name[1] ?? ''), $s['name'])];
+            if ($pin === ltrim($s['about'], '0')) {
+                $found = $entry;
+            }
+            if ($pin !== ltrim($s['pin'], '0')) {
                 $others++;
                 continue;
             }
-            preg_match('/\tName *= *([^\t]*)/i', $line, $name);
-            $user = ['same' => self::fits(trim($name[1] ?? ''), $s['name'])];
+            $user = $entry;
         }
         if (! $lines) {
             return null;
         }
-        $this->change($device, function (&$now) use ($s, $user, $others) {
+        $this->change($device, function (&$now) use ($s, $user, $found, $others) {
             if ($now['owner'] === $s['owner']) {
                 $now['user'] = $user ?? $now['user'];
+                $now['found'] = $found ?? $now['found'];
                 $now['others'] += $others;
             }
         });

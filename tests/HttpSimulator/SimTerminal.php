@@ -28,8 +28,8 @@ final class SimTerminal
     public int $hiddenUsers = 0;
     /** As seen on a real UA300: counts are sent only after a punch or a change, and a user list brings every fingerprint too. */
     public bool $sparse = false;
-    /** Reply to a question about one number that is not registered, and whether the number in the question is ignored. */
-    public int $nobody = -10;
+    /** Reply to a question about one number that is not registered (a real UA300 says 0 and sends nothing), and whether the number is ignored. */
+    public int $nobody = 0;
     public bool $ignoresPin = false;
     public bool $due = true;
     public int $batch = 3;
