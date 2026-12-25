@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted backup of the attendance database, to this server and Google Drive
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/superfix-backup run
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=idle

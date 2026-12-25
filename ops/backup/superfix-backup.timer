@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly backup of the attendance database
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Dubai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

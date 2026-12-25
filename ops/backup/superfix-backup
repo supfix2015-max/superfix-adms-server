@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# Nightly backup of the attendance database: SQL Server -> encrypted file -> Google Drive.
+#
+#   superfix-backup run      make one now (the timer does this every night)
+#   superfix-backup status   when the last ones were made and whether they reached Drive
+#   superfix-backup verify   take the newest copy from Drive, restore it into a throw-away SQL Server, compare, delete
+#   superfix-backup link     connect Google Drive (asks for the client id and secret of your own Google app)
+#   superfix-backup unpack FILE DIRECTORY   decrypt a copy, for a real restore
+#
+# Reads the running database only through BACKUP DATABASE (COPY_ONLY). Never restores into it and never stops anything.
+# A copy holds fingerprints and passwords of the system, so nothing leaves the server unencrypted.
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+
+DB=Att2000_V4
+APP_PREFIX=                 # start of the name of the application container; its settings go into the copy too
+DIR=/var/backups/superfix
+KEY=/root/.superfix-backup.key
+RCLONE_CONF=/root/.superfix-backup-drive.conf
+REMOTE=gdrive:Superfix-Backups
+KEEP_LOCAL=14
+KEEP_DRIVE=30
+KEEP_DRIVE_MONTHS=12
+DRIVE_TRASH=true
+MIN_FREE_MB=3000
+SQL_CONTAINER=
+TOKEN_URL=https://oauth2.googleapis.com/token
+CONF=${SUPERFIX_BACKUP_CONF:-/etc/superfix-backup.conf}
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+[[ $DIR == /*/* ]] || { echo "DIR must be a directory of its own, not '$DIR'" >&2; exit 1; }
+
+WORK=
+IN_SQL=
+TEST_BOX=
+say() { echo "$(TZ=Asia/Dubai date '+%F %T') $*"; }
+die() { say "FAILED: $*" >&2; exit 1; }
+cleanup() {
+    local code=$?
+    trap - EXIT ERR
+    set +e
+    [ -n "$IN_SQL" ] && docker exec "$SQL" rm -f "${IN_SQL:?}" >/dev/null 2>&1
+    [ -n "$TEST_BOX" ] && docker rm -f -v "$TEST_BOX" >/dev/null 2>&1
+    [ -n "$WORK" ] && rm -rf "${WORK:?}"
+    exit "$code"
+}
+trap cleanup EXIT
+trap 'die "stopped at line $LINENO"' ERR
+trap 'exit 130' INT TERM
+
+drive() { rclone --config "$RCLONE_CONF" --contimeout 30s --timeout 5m --retries 5 --low-level-retries 10 "$@"; }
+only_copies() { sed -n "/^$DB-[0-9]\{8\}-[0-9]\{4\}\.tar\.gz\.gpg\$/p" | sort; }
+copies() { find "$DIR" -maxdepth 1 -type f -printf '%f\n' | only_copies; }
+drive_copies() { drive lsf --files-only "$REMOTE" | only_copies; }
+free_mb() { df -Pm "$1" | awk 'NR==2 {print $4}'; }
+mb() { echo $(($(stat -c %s "$1") / 1048576)); }
+
+need() { for t in "$@"; do command -v "$t" >/dev/null || die "$t is not installed"; done; }
+key() { [ -s "$KEY" ] || die "the key file $KEY is missing. Without it no copy can be made or opened"; }
+lock() { mkdir -p "$DIR"; chmod 700 "$DIR"; exec 9>"$DIR/.lock"; flock -n 9 || die "another run is still working"; }
+workdir() {
+    find "${DIR:?}" -maxdepth 1 -name '.work.*' -exec rm -rf {} +
+    WORK=$(mktemp -d "$DIR/.work.XXXXXX")
+}
+
+sql_container() {
+    # The name the container was made from: the list of running containers shows a bare number once the image was updated.
+    SQL=${SQL_CONTAINER:-$(docker ps -q | xargs -r docker inspect -f '{{.Name}} {{.Config.Image}}' | sed 's#^/##' | awk '/mssql/ && $1 !~ /^superfix-restore-test/ {print $1}')}
+    [ "$(echo "$SQL" | wc -w)" = 1 ] || die "expected one running SQL Server container, found: ${SQL:-none}"
+}
+# Runs the SQL on its input in container $1. The password stays inside the container.
+sql_in() {
+    docker exec -i "$1" sh -c 't=/opt/mssql-tools18/bin/sqlcmd; [ -x "$t" ] || t=/opt/mssql-tools/bin/sqlcmd
+        SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:-$SA_PASSWORD}" "$t" -S 127.0.0.1 -U sa -C -b -r 0 -W -w 65535 -h -1 -s "|" -d "$0"' "${2:-$DB}"
+}
+number() { { echo 'SET NOCOUNT ON;'; echo "$2"; } | sql_in "$1" "${3:-$DB}" | tr -dc 0-9; }
+COUNTS="SET NOCOUNT ON; SELECT s.name+'.'+o.name, SUM(p.row_count) FROM sys.dm_db_partition_stats p JOIN sys.objects o ON o.object_id=p.object_id
+    JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.is_ms_shipped=0 AND o.type='U' AND p.index_id<2 GROUP BY s.name,o.name ORDER BY 1;"
+
+gpg_() { gpg --homedir "$WORK/gpg" --batch --quiet --no-tty --pinentry-mode loopback --passphrase-file "$KEY" "$@"; }
+seal() { mkdir -p "$WORK/gpg"; gpg_ --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 --compress-algo none -o "$1"; }
+unseal() { mkdir -p "$WORK/gpg"; gpg_ --decrypt "$1" 2>"$WORK/gpg.log"; }
+open_copy() { # file, directory
+    unseal "$1" | tar -C "$2" -xzf - 2>/dev/null || die "cannot open $1: wrong key or damaged file"
+    (cd "$2" && sha256sum --quiet -c SHA256SUMS) || die "$1 is damaged"
+}
+
+record() { # result, file, seconds
+    printf '%s | %s | %s | %s s\n' "$(TZ=Asia/Dubai date '+%F %H:%M')" "$1" "$2" "$3" >> "$DIR/history.log"
+    tail -n 400 "$DIR/history.log" > "$DIR/.history.new" && mv "$DIR/.history.new" "$DIR/history.log"
+}
+
+# Oldest first on the input; prints what may be deleted. The newest $1 stay, and the first one of each of the last $2 months.
+surplus() {
+    awk -v keep="$1" -v months="$2" '{f[NR]=$0} END {
+        for (i=1;i<=NR;i++) { split(f[i],p,"-"); m=substr(p[2],1,6); if (!(m in seen)) {seen[m]=1; first[++k]=i} }
+        for (j=(k>months ? k-months+1 : 1); j<=k; j++) if (months>0) stay[first[j]]=1
+        for (i=1;i<=NR-keep;i++) if (!(i in stay)) print f[i] }'
+}
+
+run() {
+    local start=$SECONDS stamp name used files compress=', COMPRESSION' level=1 made app
+    need docker gpg tar gzip sha256sum flock
+    key; lock; sql_container; workdir
+    docker exec "$SQL" sh -c 'rm -f /var/opt/mssql/superfix-backup-*.bak'
+    stamp=$(TZ=Asia/Dubai date +%Y%m%d-%H%M)
+    name=$DB-$stamp.tar.gz.gpg
+
+    [ "$(number "$SQL" "SELECT CASE WHEN CAST(SERVERPROPERTY('Edition') AS varchar(60)) LIKE '%Express%' OR CAST(SERVERPROPERTY('Edition') AS varchar(60)) LIKE 'Web%' THEN 0 ELSE 1 END" master)" = 1 ] || { compress=''; level=6; }
+    used=$(number "$SQL" "SELECT SUM(CAST(FILEPROPERTY(name,'SpaceUsed') AS bigint))/128 FROM sys.database_files WHERE type=0")
+    files=$(number "$SQL" "SELECT SUM(CAST(size AS bigint))/128 FROM sys.database_files")
+    # Worst case, nothing can be compressed: one file inside the container and one beside it, for a moment.
+    [ "$(free_mb "$DIR")" -gt $((used * 2 + MIN_FREE_MB)) ] || { record 'FAILED, disk too full' - 0; die "not enough free space: $(free_mb "$DIR") MB, needed $((used * 2 + MIN_FREE_MB)) MB. Nothing was made or deleted"; }
+
+    say "backing up $DB ($used MB) from $SQL"
+    echo "$COUNTS" | sql_in "$SQL" > "$WORK/rows-before.txt"
+    IN_SQL=/var/opt/mssql/superfix-backup-$stamp.bak
+    sql_in "$SQL" master >/dev/null <<Q
+SET NOCOUNT ON;
+BACKUP DATABASE [$DB] TO DISK=N'$IN_SQL' WITH COPY_ONLY, INIT, CHECKSUM$compress;
+RESTORE VERIFYONLY FROM DISK=N'$IN_SQL' WITH CHECKSUM;
+Q
+    echo "$COUNTS" | sql_in "$SQL" > "$WORK/rows-after.txt"
+    docker cp "$SQL:$IN_SQL" "$WORK/$DB.bak" >/dev/null
+    docker exec "$SQL" rm -f "${IN_SQL:?}"
+    IN_SQL=
+
+    # What a new server needs besides the database: the accounts of the application, and its settings with the encryption key.
+    sql_in "$SQL" master > "$WORK/logins.sql" <<'Q'
+SET NOCOUNT ON;
+SELECT 'CREATE LOGIN '+QUOTENAME(name)+' WITH PASSWORD='+CONVERT(varchar(514),password_hash,1)+' HASHED, SID='+CONVERT(varchar(100),sid,1)+', CHECK_POLICY=OFF;'
+FROM sys.sql_logins WHERE name<>'sa' AND name NOT LIKE '##%';
+Q
+    app=
+    [ -z "$APP_PREFIX" ] || app=$(docker ps --format '{{.Names}}' | awk -v p="$APP_PREFIX" 'index($0,p)==1 {print; exit}')
+    if [ -n "$app" ]; then docker exec "$app" printenv > "$WORK/app.env"; else say "note: the application container is not running, its settings are not in this copy"; : > "$WORK/app.env"; fi
+    { echo "database=$DB"; echo "made=$stamp Asia/Dubai"; echo "files_mb=$files"; echo "image=$(docker inspect -f '{{.Config.Image}}' "$SQL")"
+      [ -z "$app" ] || echo "app_image=$(docker inspect -f '{{.Config.Image}}' "$app")"; } > "$WORK/about.txt"
+    (cd "$WORK" && sha256sum "$DB.bak" logins.sql app.env about.txt rows-before.txt rows-after.txt > SHA256SUMS)
+
+    tar -C "$WORK" -cf - about.txt SHA256SUMS rows-before.txt rows-after.txt logins.sql app.env "$DB.bak" \
+        | gzip -"$level" | tee >(sha256sum > "$WORK/plain.sum") | seal "$WORK/$name"
+    # Opened again before it counts: a copy that cannot be opened is no copy.
+    made=$(unseal "$WORK/$name" | sha256sum)
+    for _ in 1 2 3 4 5; do [ -s "$WORK/plain.sum" ] && break; sleep 1; done
+    [ "$made" = "$(cat "$WORK/plain.sum")" ] || die "the encrypted copy does not open to the same content"
+    sync "$WORK/$name"
+    mv "$WORK/$name" "$DIR/$name"
+    say "encrypted copy ready: $DIR/$name ($(mb "$DIR/$name") MB)"
+    copies | surplus "$KEEP_LOCAL" 0 | while read -r f; do rm -f "${DIR:?}/${f:?}"; done
+
+    if upload "$name"; then
+        record 'ok, on this server and on Drive' "$name" "$((SECONDS - start))"
+        say "BACKUP DONE in $((SECONDS - start)) s"
+    else
+        record 'ONLY on this server, not on Drive' "$name" "$((SECONDS - start))"
+        die "the copy is on this server but did not reach Google Drive. The next run sends it"
+    fi
+}
+
+upload() { # also sends earlier copies that did not arrive
+    local have f mine theirs
+    command -v rclone >/dev/null && [ -s "$RCLONE_CONF" ] || { say "Google Drive is not connected yet: superfix-backup link"; return 1; }
+    drive mkdir "$REMOTE" || return 1
+    have=$(drive lsf --files-only "$REMOTE") || return 1
+    for f in $(copies | tail -n 5); do
+        [ "$f" != "$1" ] && grep -qxF "$f" <<<"$have" && continue
+        drive copyto "$DIR/$f" "$REMOTE/$f" || return 1
+        mine=$(md5sum < "$DIR/$f" | cut -d' ' -f1)
+        theirs=$(drive md5sum "$REMOTE/$f" | cut -d' ' -f1) || return 1
+        if [ "$mine" != "$theirs" ]; then
+            say "the file on Drive differs from the one here, removed there: $f"
+            drive --drive-use-trash=false deletefile "$REMOTE/$f"
+            return 1
+        fi
+        say "on Google Drive and identical: $f"
+    done
+    drive_copies | surplus "$KEEP_DRIVE" "$KEEP_DRIVE_MONTHS" | while read -r f; do
+        drive --drive-use-trash="$DRIVE_TRASH" deletefile "$REMOTE/${f:?}" </dev/null && say "old copy removed from Drive: $f"
+    done
+    return 0
+}
+
+verify() {
+    local from=${1:-drive} start=$SECONDS name image files pass bad=0 up=0 t b a r
+    need docker gpg openssl
+    key; lock; workdir
+    if [ "$from" = local ]; then
+        name=$(copies | tail -n 1); [ -n "$name" ] || die "no copy on this server"
+        ln "$DIR/$name" "$WORK/copy.gpg"
+    else
+        [ -s "$RCLONE_CONF" ] || die "Google Drive is not connected yet"
+        name=$(drive_copies | tail -n 1) || die "Google Drive cannot be reached"
+        [ -n "$name" ] || die "no copy found on Google Drive"
+        say "downloading $name from Google Drive"
+        drive copyto "$REMOTE/$name" "$WORK/copy.gpg"
+    fi
+    mkdir "$WORK/open"
+    open_copy "$WORK/copy.gpg" "$WORK/open"
+    say "decrypted, checksums match"
+    image=$(sed -n 's/^image=//p' "$WORK/open/about.txt"); files=$(sed -n 's/^files_mb=//p' "$WORK/open/about.txt")
+    [ "$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)" -gt 3500 ] || die "less than 3.5 GB of memory is free, so the test was not started. The copy itself is fine"
+    [ "$(free_mb "$(docker info -f '{{.DockerRootDir}}')")" -gt $((files + MIN_FREE_MB)) ] || die "not enough free disk for the test. The copy itself is fine"
+    pass="T$(openssl rand -hex 16)-x9"
+    TEST_BOX=superfix-restore-test-$$
+    # No network, no shared files, limited memory and processor: it cannot reach or slow down the real database.
+    MSSQL_SA_PASSWORD=$pass docker run -d --name "$TEST_BOX" --network none --memory 3g --cpus 1.5 \
+        -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_MEMORY_LIMIT_MB=2048 -e MSSQL_SA_PASSWORD "$image" >/dev/null
+    until [ $((SECONDS - start)) -gt 600 ]; do echo 'SELECT 1' | sql_in "$TEST_BOX" master >/dev/null 2>&1 && { up=1; break; }; sleep 3; done
+    [ $up = 1 ] || die "the throw-away SQL Server did not start. The copy itself is fine"
+    docker cp "$WORK/open/$DB.bak" "$TEST_BOX:/var/opt/mssql/data/copy.bak" >/dev/null
+    docker exec -u 0 "$TEST_BOX" chmod 644 /var/opt/mssql/data/copy.bak
+    say "restoring into a throw-away SQL Server"
+    sql_in "$TEST_BOX" master >/dev/null <<Q
+SET NOCOUNT ON;
+DECLARE @f TABLE (LogicalName nvarchar(128),PhysicalName nvarchar(260),Type char(1),FileGroupName nvarchar(128),Size numeric(20,0),MaxSize numeric(20,0),FileId bigint,CreateLSN numeric(25,0),DropLSN numeric(25,0),UniqueId uniqueidentifier,ReadOnlyLSN numeric(25,0),ReadWriteLSN numeric(25,0),BackupSizeInBytes bigint,SourceBlockSize int,FileGroupId int,LogGroupGUID uniqueidentifier,DifferentialBaseLSN numeric(25,0),DifferentialBaseGUID uniqueidentifier,IsReadOnly bit,IsPresent bit,TDEThumbprint varbinary(32),SnapshotUrl nvarchar(360));
+INSERT @f EXEC('RESTORE FILELISTONLY FROM DISK=N''/var/opt/mssql/data/copy.bak''');
+DECLARE @s nvarchar(max)=N'RESTORE DATABASE [$DB] FROM DISK=N''/var/opt/mssql/data/copy.bak'' WITH CHECKSUM';
+SELECT @s+=N', MOVE N'''+REPLACE(LogicalName,'''','''''')+N''' TO N''/var/opt/mssql/data/t'+CAST(FileId AS nvarchar(10))+CASE Type WHEN 'L' THEN N'.ldf' ELSE N'.mdf' END+N'''' FROM @f;
+EXEC(@s);
+Q
+    say "restored, checking the database"
+    echo "DBCC CHECKDB([$DB]) WITH NO_INFOMSGS, PHYSICAL_ONLY;" | sql_in "$TEST_BOX" master
+    echo "$COUNTS" | sql_in "$TEST_BOX" > "$WORK/rows.txt"
+    # Punches keep arriving during a backup, so a table may hold anything between the two counts around it.
+    while IFS='|' read -r t b; do
+        a=$(awk -F'|' -v t="$t" '$1==t {print $2}' "$WORK/open/rows-after.txt"); r=$(awk -F'|' -v t="$t" '$1==t {print $2}' "$WORK/rows.txt")
+        a=${a:-$b}
+        if [ -z "$r" ] || [ "$r" -lt "$((b < a ? b : a))" ] || [ "$r" -gt "$((b > a ? b : a))" ]; then say "different: $t had $b to $a rows, the copy has ${r:-none}"; bad=1; fi
+        case $t in dbo.Attendance|dbo.Employee|dbo.Device|adms.attendance_logs|adms.biometric_templates|adms.zenhr_attendance_outbox) echo "      $t: ${r:-none}";; esac
+    done < "$WORK/open/rows-before.txt"
+    [ $bad = 0 ] || { record "RESTORE TEST FAILED ($from)" "$name" "$((SECONDS - start))"; die "the restored copy is not complete"; }
+    record "restore test passed ($from)" "$name" "$((SECONDS - start))"
+    say "RESTORE TEST PASSED: $name, $(wc -l < "$WORK/rows.txt") tables, database check clean. The throw-away database is deleted now"
+}
+
+status() {
+    [ -d "$DIR" ] || { echo "no backup was made yet"; return; }
+    echo "On this server, $(free_mb "$DIR") MB free:"
+    copies | tail -n 5 | while read -r f; do echo "   $f  $(mb "$DIR/$f") MB"; done
+    if command -v rclone >/dev/null && [ -s "$RCLONE_CONF" ]; then
+        echo "On Google Drive:"; { drive_copies | tail -n 5 | sed 's/^/   /'; } 2>/dev/null || echo "   cannot be reached"
+    else echo "Google Drive: not connected yet"; fi
+    echo "Last runs:"; [ ! -f "$DIR/history.log" ] || tail -n 6 "$DIR/history.log" | sed 's/^/   /'
+    systemctl list-timers superfix-backup.timer --no-pager 2>/dev/null | sed -n 1,2p || true
+}
+
+link() {
+    local id secret state back token
+    need rclone python3 openssl
+    echo "The client id and secret come from your own Google app. They stay on this server: do not send them to anybody."
+    read -rp "Client ID: " id
+    read -rsp "Client secret (nothing is shown while you paste): " secret; echo
+    [[ $id == *.apps.googleusercontent.com && $secret =~ ^[A-Za-z0-9_-]+$ ]] || die "that does not look like a client id and its secret"
+    state=$(openssl rand -hex 16)
+    echo; echo "1. Open this address in your browser and allow access:"; echo
+    echo "https://accounts.google.com/o/oauth2/v2/auth?client_id=$id&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file&access_type=offline&prompt=consent&state=$state"
+    echo; echo "2. The browser then says the page cannot be reached. That is expected."
+    echo "   Copy the whole address from its address bar (it starts with http://127.0.0.1:53682/) and paste it here."
+    read -rp "Address: " back
+    token=$(ID=$id SECRET=$secret STATE=$state BACK=$back URL=$TOKEN_URL python3 -I - <<'PY'
+import datetime, json, os, sys, urllib.error, urllib.parse, urllib.request
+e = os.environ
+q = urllib.parse.parse_qs(urllib.parse.urlsplit(e['BACK'].strip()).query)
+if q.get('state') != [e['STATE']] or 'code' not in q:
+    sys.exit('That address does not belong to this request' + (' (%s)' % q['error'][0] if 'error' in q else '') + '. Start again.')
+data = urllib.parse.urlencode({'client_id': e['ID'], 'client_secret': e['SECRET'], 'code': q['code'][0], 'grant_type': 'authorization_code', 'redirect_uri': 'http://127.0.0.1:53682/'}).encode()
+try:
+    t = json.load(urllib.request.urlopen(e['URL'], data, 30))
+except urllib.error.HTTPError as x:
+    sys.exit('Google refused: ' + str(json.load(x).get('error', x.code)))
+except OSError as x:
+    sys.exit('Google cannot be reached: ' + str(x))
+if 'refresh_token' not in t:
+    sys.exit('Google gave no lasting permission. Start again.')
+end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(t['expires_in']))
+print(json.dumps({'access_token': t['access_token'], 'token_type': 'Bearer', 'refresh_token': t['refresh_token'], 'expiry': end.strftime('%Y-%m-%dT%H:%M:%SZ')}))
+PY
+    ) || die "Google Drive was not connected"
+    printf '[gdrive]\ntype = drive\nclient_id = %s\nclient_secret = %s\nscope = drive.file\ntoken = %s\n' "$id" "$secret" "$token" > "$RCLONE_CONF"
+    drive mkdir "$REMOTE" || die "connected, but the folder could not be created"
+    say "GOOGLE DRIVE CONNECTED. The copies go into the folder ${REMOTE#*:}"
+}
+
+case ${1:-} in
+    run) run;;
+    verify) verify "${2:-drive}";;
+    status) status;;
+    link) link;;
+    unpack)
+        [ -f "${2:-}" ] && [ -d "${3:-}" ] || die "usage: superfix-backup unpack FILE DIRECTORY"
+        key; lock; workdir; open_copy "$2" "$3"
+        say "unpacked into $3. It is not encrypted there: delete it afterwards";;
+    *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2;;
+esac
