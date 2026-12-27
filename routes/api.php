@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\DashboardApiController;
 use App\Http\Controllers\Api\DeviceApiController;
+use App\Http\Controllers\Api\DeviceMonitorController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -26,3 +27,6 @@ Route::middleware(['auth:sanctum', 'admin'])->prefix('dashboard')->group(functio
 });
 
 Route::get('/health', [DeviceApiController::class, 'health']);
+
+// n8n offline alert: read only, own key (ZKTECO_MONITOR_KEY).
+Route::get('/monitor/devices', DeviceMonitorController::class)->middleware('throttle:30,1');

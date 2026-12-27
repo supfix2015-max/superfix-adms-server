@@ -91,6 +91,8 @@ return [
     'device_endpoints' => $deviceEndpoints,
     'default_device_port' => (int) env('ZKTECO_DEFAULT_DEVICE_PORT', 8000),
 
+    // Key of the read-only /api/monitor/devices used by n8n; under 32 characters keeps it off.
+    'monitor_key' => env('ZKTECO_MONITOR_KEY', ''),
     'heartbeat_ttl_minutes' => (int) env('ZKTECO_HEARTBEAT_TTL_MINUTES', 5),
     'command_retry_after_seconds' => (int) env('ZKTECO_COMMAND_RETRY_AFTER_SECONDS', 30),
     'command_max_retries' => (int) env('ZKTECO_COMMAND_MAX_RETRIES', 3),
