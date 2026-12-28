@@ -74,6 +74,11 @@ final class FingerprintReviewService
         return $name;
     }
 
+    public function directoryName(string $code): string
+    {
+        return $this->employeeName($code);
+    }
+
     private function validTemplate(EmployeeBiometric $row): bool
     {
         $data = (string) $row->template_data;
@@ -130,10 +135,10 @@ final class FingerprintReviewService
         return false;
     }
 
-    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null, ?string $fleetName=null, bool $enrollment=false): int
+    public function decide(int $sourceId, string $hash, string $action, array $targetIds, bool $createUser, int $actor, ?string $expectedBadge=null, ?string $fleetName=null, bool $enrollment=false, ?string $mark=null): int
     {
         if (! $this->ready()) $this->invalid('Fingerprint review storage must be provisioned first.');
-        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge, $fleetName,$enrollment) {
+        return $this->db()->transaction(function () use ($sourceId, $hash, $action, $targetIds, $createUser, $actor, $expectedBadge, $fleetName,$enrollment,$mark) {
             $row = EmployeeBiometric::query()->whereKey($sourceId)->lockForUpdate()->firstOrFail();
             if ($row->biometric_type !== EmployeeBiometric::TYPE_FINGERPRINT
                 || ! hash_equals($this->version($row), $hash)) $this->invalid('Template changed. Refresh and review the new version.');
@@ -200,7 +205,7 @@ final class FingerprintReviewService
                 $this->rows()->insert($base + [
                     'target_device_id'=>$id,'target_serial'=>$target->serial_number,'user_name'=>$name,
                     'state'=>$state ?? ($createUser ? 'pending_user' : 'pending_fp'),
-                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : ($enrollment ? 'enrollment' : ($fleetName!==null ? 'fleet_review' : null)),
+                    'last_result'=>$state === 'conflict' ? 'known_slot_or_algorithm_conflict' : $mark ?? ($enrollment ? 'enrollment' : ($fleetName!==null ? 'fleet_review' : null)),
                 ]);
                 $added++;
             }
@@ -400,7 +405,8 @@ final class FingerprintReviewService
             // The two delivery paths never pick up each other's jobs.
             $own = $http!==null
                 ? static fn ($q) => $q->where('id',$http)->where('last_result','like','http:%')
-                : static fn ($q) => $q->whereNull('last_result')->orWhere('last_result','not like','http:%');
+                : static fn ($q) => $q->whereNull('last_result')->orWhere(fn ($q) => $q->where('last_result','not like','http:%')
+                    ->where('last_result','<>',FingerprintFleetSync::MARK)); // needs the proof of absence that only the HTTP path collects
             if ($http===null) {
                 (clone $queue)->where($own)->whereIn('state',['sent_user','sent_fp'])->where('sent_at','<',now('UTC')->subMinutes(5))
                     ->update(['state'=>'unknown','last_result'=>'ack_timeout_no_retry','updated_at'=>now('UTC')]);

@@ -79,9 +79,9 @@ final class FingerprintScan
 
     // Untagged PUSH batches can include live enrollments. Keep preliminary
     // templates isolated from the authoritative SQL inventory and approval inbox.
-    public function stage(Device $device, int $wire, array $records): void
+    public function stage(Device $device, int $wire, array $records, ?string $ip=null): void
     {
-        $this->change($device, function (&$s) use ($device,$wire,$records) {
+        $this->change($device, function (&$s) use ($device,$wire,$records,$ip) {
             if (!$s || $s['wire']!==$wire || !self::windowOpen($s)) {
                 throw new \RuntimeException('Inventory window changed during upload.');
             }
@@ -101,7 +101,7 @@ final class FingerprintScan
                     continue;
                 }
                 $s['reported'][$key]=$digest;
-                $batch[$key]=$value;
+                $batch[$key]=['template'=>$value,'size'=>$r['data_size'] ?? null,'raw'=>array_filter((array)($r['raw'] ?? []),fn($v)=>$v!==$r['template_data'])];
             }
             if ($batch) {
                 $index=count($s['batches'] ?? []);
@@ -110,9 +110,27 @@ final class FingerprintScan
                     throw new \RuntimeException('Preliminary inventory storage failed.');
                 }
                 $s['batches'][]=$index;
+                $s['from'][$index]=$ip===null ? null : hash('sha256',$ip);
             }
             $s['last']=time();
         });
+    }
+
+    /** Everything a finished preview received, per upload: ['from'=>address or null, 'prints'=>['code:slot'=>[template,size,raw]]]. */
+    public function staged(Device $device): array
+    {
+        $s=$this->state($device);
+        $out=[];
+        foreach (self::finished($s) ? $s['batches'] ?? [] : [] as $index) {
+            $batch=Cache::store('file')->get($this->key($device).':stage:'.$s['wire'].':'.$index);
+            if ($batch!==null) $out[]=['from'=>$s['from'][$index] ?? null,'prints'=>array_filter(decrypt($batch),'is_array')];
+        }
+        return $out;
+    }
+
+    public static function finished(array $s): bool
+    {
+        return self::preliminary($s) && $s['sent'] && $s['ack']==='0' && !self::windowOpen($s);
     }
 
     public function poll(Device $device, string $mode): ?string

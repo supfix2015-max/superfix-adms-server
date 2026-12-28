@@ -1218,7 +1218,7 @@ class ZKTecoService
         if (FingerprintScan::windowOpen($window)) {
             [$fingers,$other]=collect($parsed['records'])->partition(fn($r)=>$r['biometric_type']==='fingerprint');
             if ($fingers->isNotEmpty()) {
-                $scan->stage($device,$window['wire'],$fingers->all());
+                $scan->stage($device,$window['wire'],$fingers->all(),$request ? FingerprintHttpChannel::sourceIp($request) : null);
                 $staged=$fingers->count();
                 $parsed['records']=$other->values()->all();
                 if (!$parsed['records']) {
@@ -1236,13 +1236,7 @@ class ZKTecoService
                 $employeeCode = trim((string) ($record['employee_code'] ?? ''));
                 $templateIndex = trim((string) ($record['template_index'] ?? ''));
                 $fileName = trim((string) ($record['file_name'] ?? ''));
-                $syncKey = sha1(json_encode([
-                    'device_id' => $device->id,
-                    'employee_code' => $employeeCode,
-                    'biometric_type' => $record['biometric_type'] ?? null,
-                    'template_index' => $templateIndex !== '' ? $templateIndex : null,
-                    'file_name' => $fileName !== '' ? $fileName : null,
-                ], JSON_THROW_ON_ERROR));
+                $syncKey = EmployeeBiometric::syncKey((int) $device->id, $employeeCode, $record['biometric_type'] ?? null, $templateIndex, $fileName);
 
                 $templateData = $record['template_data'] ?? null;
                 $dataSize = $record['data_size'] ?? null;
