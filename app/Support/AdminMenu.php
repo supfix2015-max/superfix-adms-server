@@ -54,6 +54,7 @@ final class AdminMenu
             ]))],
             ['id' => 'fingerprints', 'label' => 'Fingerprints', 'icon' => 'bi-fingerprint', 'children' => array_values(array_filter([
                 $at2 ? $page('Enroll & Distribute', 'bi-person-check', 'admin.biometrics.enrollment') : null,
+                $at2 ? $page('Sync All Devices', 'bi-arrow-left-right', 'admin.biometrics.sync') : null,
                 $at2 ? $page('New Fingerprints', 'bi-inbox', 'admin.biometrics.new', [], 'fingerprints') : null,
                 $at2 ? ['label' => 'Delivery Status', 'icon' => 'bi-arrow-repeat', 'route' => route('admin.biometrics.review', ['tab' => 'sync']), 'matches' => ['admin.biometrics.review'], 'query' => 'sync'] : null,
                 $at2 ? $page('Approval Center', 'bi-clipboard-check', 'admin.biometrics.approvals') : null,
@@ -120,6 +121,7 @@ final class AdminMenu
 
         return array_values(array_filter([
             $at2 ? ['label' => 'Enroll a fingerprint', 'text' => 'Register and send to branches', 'icon' => 'bi-fingerprint', 'route' => route('admin.biometrics.enrollment')] : null,
+            $at2 ? ['label' => 'Sync all devices', 'text' => 'Missing fingerprints per device', 'icon' => 'bi-arrow-left-right', 'route' => route('admin.biometrics.sync')] : null,
             ['label' => 'Live attendance', 'text' => 'Punches as they arrive', 'icon' => 'bi-activity', 'route' => route('admin.attendance.index')],
             ['label' => 'Daily report', 'text' => 'Who came, and when', 'icon' => 'bi-calendar-day', 'route' => route('admin.attendance-reports.show', ['report' => 'daily'])],
             ['label' => 'Monthly report', 'text' => 'Totals for a month', 'icon' => 'bi-calendar-month', 'route' => route('admin.attendance-reports.show', ['report' => 'monthly'])],

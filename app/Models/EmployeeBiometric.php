@@ -36,6 +36,18 @@ class EmployeeBiometric extends Model
         'raw_payload' => 'array',
     ];
 
+    /** One record per terminal, person, type, slot and file. */
+    public static function syncKey(int $device, string $code, ?string $type, string $index, string $file = ''): string
+    {
+        return sha1(json_encode([
+            'device_id' => $device,
+            'employee_code' => $code,
+            'biometric_type' => $type,
+            'template_index' => $index !== '' ? $index : null,
+            'file_name' => $file !== '' ? $file : null,
+        ], JSON_THROW_ON_ERROR));
+    }
+
     public function device(): BelongsTo
     {
         return $this->belongsTo(Device::class);

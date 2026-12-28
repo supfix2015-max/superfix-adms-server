@@ -194,7 +194,7 @@ final class FingerprintHttpDelivery
     private function unclaimed($query)
     {
         return $query->whereIn('state', ['pending_user', 'pending_fp'])->where('created_at', '>=', gmdate('Y-m-d H:i:s', self::notBefore()))
-            ->where(fn ($q) => $q->whereNull('last_result')->orWhereIn('last_result', FingerprintHttpChannel::direct() ? ['fleet_review', 'enrollment'] : ['fleet_review']));
+            ->where(fn ($q) => $q->whereNull('last_result')->orWhereIn('last_result', FingerprintHttpChannel::direct() ? ['fleet_review', 'enrollment', FingerprintFleetSync::MARK] : ['fleet_review']));
     }
 
     /** Nothing was written yet: begin again with a new attempt number, or give up after the last one. */
