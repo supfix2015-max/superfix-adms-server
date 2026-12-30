@@ -2,7 +2,7 @@
 
 @section('title', 'Credentials')
 @section('page_title', 'Credential Management')
-@section('page_subtitle', 'Manage cards, passcodes, common codes, and online biometric enrollment from a single access-control workspace.')
+@section('page_subtitle', 'Manage cards, passcodes, and common codes from a single access-control workspace.')
 
 @section('content')
 @if($error)
@@ -30,7 +30,7 @@
                             <option value="">Select employee</option>
                             @foreach($employees as $employee)
                                 <option value="{{ $employee->id }}" {{ (string) old('employee_id') === (string) $employee->id ? 'selected' : '' }}>
-                                    {{ $employee->full_name ?: $employee->employee_id }} ({{ $employee->employee_id }})
+                                    {{ $employee->display_name ?: $employee->employee_id }} ({{ $employee->employee_id }})
                                 </option>
                             @endforeach
                         </select>
@@ -99,135 +99,11 @@
             <div class="card-header bg-white py-3">
                 <h6 class="mb-0 fw-semibold">
                     <i class="bi bi-fingerprint me-2 text-success"></i>
-                    Online Biometric Enrollment
+                    Fingerprint Enrollment
                 </h6>
             </div>
             <div class="card-body">
-                @if($employees->isEmpty())
-                    <div class="alert alert-warning mb-0">
-                        No employees are available for biometric enrollment.
-                    </div>
-                @elseif($onlineDevices->isEmpty())
-                    <div class="alert alert-warning mb-0">
-                        No online devices are currently polling ADMS. Remote enrollment is available only while the target device is online.
-                    </div>
-                @else
-                    <form
-                        method="POST"
-                        action="{{ route('admin.credentials.biometric-enrollment') }}"
-                        id="credentialBiometricEnrollmentForm"
-                    >
-                        @csrf
-                        <div class="mb-3">
-                            <label class="form-label fw-medium">Employee <span class="text-danger">*</span></label>
-                            <select
-                                name="enrollment_employee_id"
-                                id="enrollmentEmployee"
-                                class="form-select @error('enrollment_employee_id') is-invalid @enderror"
-                                required
-                            >
-                                <option value="">Select employee</option>
-                                @foreach($employees as $employee)
-                                    @php($enrollmentPin = preg_replace('/[^0-9]/', '', (string) ($employee->sync_uid ?: $employee->uid ?: $employee->employee_id)))
-                                    <option
-                                        value="{{ $employee->id }}"
-                                        data-pin="{{ $enrollmentPin !== '' ? substr($enrollmentPin, 0, 32) : '' }}"
-                                        {{ (string) old('enrollment_employee_id') === (string) $employee->id ? 'selected' : '' }}
-                                    >
-                                        {{ $employee->full_name ?: $employee->employee_id }} ({{ $employee->employee_id }})
-                                    </option>
-                                @endforeach
-                            </select>
-                            @error('enrollment_employee_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-medium">Target Device <span class="text-danger">*</span></label>
-                            <select name="enrollment_device_id" class="form-select @error('enrollment_device_id') is-invalid @enderror" required>
-                                <option value="">Choose online device...</option>
-                                @foreach($onlineDevices as $device)
-                                    <option value="{{ $device->id }}" {{ (string) old('enrollment_device_id') === (string) $device->id ? 'selected' : '' }}>
-                                        {{ $device->name }} ({{ $device->serial_number }})
-                                    </option>
-                                @endforeach
-                            </select>
-                            @error('enrollment_device_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-medium">Biometric Type <span class="text-danger">*</span></label>
-                            <select name="biometric_type" id="credentialBiometricType" class="form-select @error('biometric_type') is-invalid @enderror" required>
-                                <option value="fingerprint" {{ old('biometric_type', 'fingerprint') === 'fingerprint' ? 'selected' : '' }}>Fingerprint</option>
-                                <option value="face" {{ old('biometric_type') === 'face' ? 'selected' : '' }}>Face</option>
-                            </select>
-                            @error('biometric_type')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="mb-3" id="credentialFingerIndexGroup">
-                            <label class="form-label fw-medium">Fingerprint Slot</label>
-                            <select name="finger_index" class="form-select @error('finger_index') is-invalid @enderror">
-                                @for($i = 0; $i <= 9; $i++)
-                                    <option value="{{ $i }}" {{ (string) old('finger_index', '0') === (string) $i ? 'selected' : '' }}>
-                                        Finger #{{ $i }}
-                                    </option>
-                                @endfor
-                            </select>
-                            <div class="form-text">0-9 map to the stored finger positions supported by the device.</div>
-                            @error('finger_index')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="row g-2">
-                            <div class="col-6">
-                                <label class="form-label fw-medium">PIN</label>
-                                <input type="text" id="credentialEnrollmentPin" class="form-control" value="" readonly>
-                            </div>
-                            <div class="col-6">
-                                <label class="form-label fw-medium">Retries</label>
-                                <input
-                                    type="number"
-                                    min="1"
-                                    max="15"
-                                    name="retry"
-                                    class="form-control @error('retry') is-invalid @enderror"
-                                    value="{{ old('retry', 3) }}"
-                                >
-                                @error('retry')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                            </div>
-                        </div>
-
-                        <div class="alert alert-warning mt-3 mb-0 d-none" id="credentialEnrollmentPinAlert">
-                            The selected employee does not have a numeric device PIN/UID yet. Sync or assign a numeric UID before starting fingerprint or face enrollment.
-                        </div>
-
-                        <div class="form-check mt-3">
-                            <input type="hidden" name="overwrite" value="0">
-                            <input
-                                class="form-check-input"
-                                type="checkbox"
-                                name="overwrite"
-                                value="1"
-                                id="credentialEnrollmentOverwrite"
-                                {{ old('overwrite', '1') === '1' ? 'checked' : '' }}
-                            >
-                            <label class="form-check-label" for="credentialEnrollmentOverwrite">
-                                Overwrite existing biometric on device if present
-                            </label>
-                        </div>
-
-                        @error('enrollment')
-                            <div class="alert alert-danger mt-3 mb-0">{{ $message }}</div>
-                        @enderror
-
-                        <div class="form-text mt-3">
-                            The user must stand at the selected terminal and complete the prompt. The captured template will be stored automatically when the device uploads it back to ADMS.
-                        </div>
-
-                        <button type="submit" class="btn btn-success w-100 mt-3" id="credentialEnrollmentSubmit">
-                            <i class="bi bi-fingerprint me-1"></i>
-                            Start Enrollment
-                        </button>
-                    </form>
-                @endif
+                @include('admin.partials.enroll-link')
             </div>
         </div>
 
@@ -283,7 +159,7 @@
                                 @foreach($credentials as $credential)
                                     <tr>
                                         <td>
-                                            <div class="fw-medium small">{{ $credential['employee']->full_name ?: 'Unnamed Employee' }}</div>
+                                            <div class="fw-medium small">{{ $credential['employee']->display_name ?: 'Unnamed Employee' }}</div>
                                             <div class="text-muted" style="font-size:.75rem">{{ $credential['employee']->employee_id }}</div>
                                         </td>
                                         <td>
@@ -348,7 +224,7 @@
                                 @foreach($noCredentialEmployees as $employee)
                                     <tr>
                                         <td class="font-monospace small">{{ $employee->employee_id }}</td>
-                                        <td>{{ $employee->full_name ?: 'Unnamed Employee' }}</td>
+                                        <td>{{ $employee->display_name ?: 'Unnamed Employee' }}</td>
                                         <td>
                                             <span class="badge bg-{{ $employee->status_badge_class }}">
                                                 {{ $employee->status_label }}
@@ -366,8 +242,6 @@
     </div>
 </div>
 
-@include('admin.partials.biometric-enrollment-visualizer', ['modalId' => 'credentialBiometricEnrollmentModal'])
-
 @endsection
 
 @push('extra_js')
@@ -376,12 +250,6 @@ const credentialType = document.getElementById('credentialType');
 const credentialValueLabel = document.getElementById('credentialValueLabel');
 const credentialValue = document.getElementById('credentialValue');
 const credentialValueHelp = document.getElementById('credentialValueHelp');
-const credentialBiometricType = document.getElementById('credentialBiometricType');
-const credentialFingerIndexGroup = document.getElementById('credentialFingerIndexGroup');
-const enrollmentEmployee = document.getElementById('enrollmentEmployee');
-const credentialEnrollmentPin = document.getElementById('credentialEnrollmentPin');
-const credentialEnrollmentPinAlert = document.getElementById('credentialEnrollmentPinAlert');
-const credentialEnrollmentSubmit = document.getElementById('credentialEnrollmentSubmit');
 
 const typeConfig = {
     CARD: {
@@ -408,40 +276,7 @@ function syncCredentialFieldState() {
     credentialValueHelp.textContent = config.help;
 }
 
-function syncEnrollmentFieldState() {
-    if (credentialBiometricType && credentialFingerIndexGroup) {
-        credentialFingerIndexGroup.style.display = credentialBiometricType.value === 'fingerprint' ? '' : 'none';
-    }
-
-    if (!enrollmentEmployee || !credentialEnrollmentPin || !credentialEnrollmentPinAlert || !credentialEnrollmentSubmit) {
-        return;
-    }
-
-    const selectedOption = enrollmentEmployee.options[enrollmentEmployee.selectedIndex];
-    const pin = selectedOption ? (selectedOption.dataset.pin || '').trim() : '';
-
-    credentialEnrollmentPin.value = pin;
-    credentialEnrollmentPinAlert.classList.toggle('d-none', pin !== '');
-    credentialEnrollmentSubmit.disabled = pin === '';
-}
-
 credentialType.addEventListener('change', syncCredentialFieldState);
 syncCredentialFieldState();
-
-if (credentialBiometricType) {
-    credentialBiometricType.addEventListener('change', syncEnrollmentFieldState);
-}
-
-if (enrollmentEmployee) {
-    enrollmentEmployee.addEventListener('change', syncEnrollmentFieldState);
-}
-
-syncEnrollmentFieldState();
-
-window.initBiometricEnrollmentVisualizer?.({
-    formSelector: '#credentialBiometricEnrollmentForm',
-    typeSelector: '#credentialBiometricType',
-    modalId: 'credentialBiometricEnrollmentModal',
-});
 </script>
 @endpush

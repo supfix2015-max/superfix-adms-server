@@ -27,7 +27,7 @@ class AttendanceController extends Controller
         $filters['per_page'] = (int) ($validated['per_page'] ?? 20);
         $logs = $this->repository->paginateWithFilters($filters, $filters['per_page'])->withQueryString();
         $devices = Device::all();
-        $employees = Employee::all();
+        $employees = Employee::all()->sortBy(fn (Employee $e) => mb_strtolower($e->display_name))->values();
 
         return view('admin.attendance.index', [
             'logs' => $logs,
@@ -57,16 +57,17 @@ class AttendanceController extends Controller
         // For now, just return CSV
         return response()->streamDownload(function () use ($logs) {
             $handle = fopen('php://output', 'w');
-            fputcsv($handle, ['Device', 'Employee', 'Type', 'Verify Type', 'Time', 'Status']);
+            fputcsv($handle, ['Device', 'Employee', 'Type', 'Verify Type', 'Time', 'Status', 'Employee ID']);
 
             foreach ($logs as $log) {
                 fputcsv($handle, [
                     $log->device?->name ?? 'N/A',
-                    $log->employee?->full_name ?? $log->employee_code,
+                    $log->employee?->display_name ?? $log->employee_code,
                     $log->log_type,
                     $log->verify_type,
                     $log->log_time->format('Y-m-d H:i:s'),
                     $log->status,
+                    $log->employee_code,
                 ]);
             }
 

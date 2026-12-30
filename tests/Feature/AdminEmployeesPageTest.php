@@ -215,12 +215,11 @@ class AdminEmployeesPageTest extends TestCase
         $response = $this->get(route('admin.employees.show', $employee));
 
         $response->assertOk();
-        $response->assertSee('Online Biometric Enrollment', false);
+        $response->assertSee('Fingerprint Enrollment', false);
         $response->assertSee('Push Stored Biometrics', false);
         $response->assertSee('Biometric Replay Audit', false);
-        $response->assertSee('Queueing the enrollment command', false);
-        $response->assertSee('employeeBiometricEnrollmentModal', false);
-        $response->assertSee(route('admin.employees.biometric-enrollment', $employee), false);
+        $response->assertSee(route('admin.biometrics.enrollment', ['lookup' => '991003']), false);
+        $response->assertDontSee(route('admin.employees.biometric-enrollment', $employee), false);
         $response->assertSee(route('admin.employees.push-biometrics', $employee), false);
         $response->assertSee('Lobby Reader', false);
     }

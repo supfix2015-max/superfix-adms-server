@@ -153,7 +153,7 @@
                     <div class="card-body">
                         <div class="stat-stack">
                             <div class="stat-pill">
-                                <strong>{{ $employee->full_name }}</strong>
+                                <strong>{{ $employee->display_name }}</strong>
                                 <span>Primary display name shown in the employee directory and audit screens.</span>
                             </div>
                             <div class="stat-pill">

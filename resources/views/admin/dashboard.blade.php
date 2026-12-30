@@ -159,7 +159,7 @@
                             <tbody>
                                 @forelse($recentLogs as $log)
                                     <tr>
-                                        <td>{{ $log->employee?->full_name ?? $log->employee_code ?? 'Unknown' }}</td>
+                                        <td>{{ $log->employee?->display_name ?? $log->employee_code ?? 'Unknown' }}</td>
                                         <td>{{ $log->device?->name ?? 'Unknown Device' }}</td>
                                         <td>{{ $log->log_time?->format('H:i:s') ?? '-' }}</td>
                                     </tr>

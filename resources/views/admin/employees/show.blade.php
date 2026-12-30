@@ -1,7 +1,7 @@
 @extends('admin.layout')
 
-@section('title', "Employee: {$employee->full_name}")
-@section('page_title', $employee->full_name)
+@section('title', "Employee: {$employee->display_name}")
+@section('page_title', $employee->display_name)
 @section('page_subtitle', 'Review employee identity, enrollment readiness, stored biometrics, attendance activity, and replay audit history from one profile.')
 
 @php
@@ -271,7 +271,7 @@
                     </div>
                     <div class="employee-field">
                         <div class="employee-field-label">Full Name</div>
-                        <div class="employee-field-value">{{ $employee->full_name }}</div>
+                        <div class="employee-field-value">{{ $employee->display_name }}</div>
                     </div>
                     <div class="employee-field">
                         <div class="employee-field-label">Email</div>
@@ -350,7 +350,7 @@
                     <form
                         method="POST"
                         action="{{ route('admin.employees.destroy', $employee) }}"
-                        onsubmit="return confirm('Offboard {{ $employee->full_name }}? The employee will be removed from devices but kept in the database.');"
+                        onsubmit="return confirm('Offboard {{ $employee->display_name }}? The employee will be removed from devices but kept in the database.');"
                     >
                         @csrf
                         @method('DELETE')
@@ -434,93 +434,11 @@
     <div class="employee-show-sidebar">
         <div class="card employee-panel">
             <div class="card-header">
-                <h6 class="card-title mb-1">Online Biometric Enrollment</h6>
-                <div class="card-subtitle">Queue live fingerprint or face capture on an online terminal.</div>
+                <h6 class="card-title mb-1">Fingerprint Enrollment</h6>
+                <div class="card-subtitle">Add a finger on a terminal of your choice.</div>
             </div>
             <div class="card-body">
-                @if(! $enrollmentPin)
-                    <div class="alert alert-warning mb-0">
-                        This employee does not have a numeric device PIN/UID yet. Sync or assign a numeric UID before starting fingerprint or face enrollment.
-                    </div>
-                @elseif($onlineDevices->isEmpty())
-                    <div class="alert alert-warning mb-0">
-                        No online devices are currently polling ADMS. Remote enrollment is available only while the target device is online.
-                    </div>
-                @else
-                    <form
-                        method="POST"
-                        action="{{ route('admin.employees.biometric-enrollment', $employee) }}"
-                        id="employeeBiometricEnrollmentForm"
-                    >
-                        @csrf
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Target Device</label>
-                            <select name="device_id" class="form-select @error('device_id') is-invalid @enderror" required>
-                                <option value="">Choose online device...</option>
-                                @foreach($onlineDevices as $device)
-                                    <option value="{{ $device->id }}" {{ (string) old('device_id', $employee->device_id) === (string) $device->id ? 'selected' : '' }}>
-                                        {{ $device->name }} ({{ $device->serial_number }})
-                                    </option>
-                                @endforeach
-                            </select>
-                            @error('device_id')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold">Biometric Type</label>
-                            <select name="biometric_type" id="biometricType" class="form-select @error('biometric_type') is-invalid @enderror" required>
-                                <option value="fingerprint" {{ old('biometric_type', 'fingerprint') === 'fingerprint' ? 'selected' : '' }}>Fingerprint</option>
-                                <option value="face" {{ old('biometric_type') === 'face' ? 'selected' : '' }}>Face</option>
-                            </select>
-                            @error('biometric_type')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="mb-3" id="fingerIndexGroup">
-                            <label class="form-label fw-semibold">Fingerprint Slot</label>
-                            <select name="finger_index" class="form-select @error('finger_index') is-invalid @enderror">
-                                @for($i = 0; $i <= 9; $i++)
-                                    <option value="{{ $i }}" {{ (string) old('finger_index', '0') === (string) $i ? 'selected' : '' }}>
-                                        Finger #{{ $i }}
-                                    </option>
-                                @endfor
-                            </select>
-                            <div class="employee-form-note mt-1">0-9 map to the stored finger positions supported by the device.</div>
-                            @error('finger_index')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                        </div>
-
-                        <div class="row g-2">
-                            <div class="col-6">
-                                <label class="form-label fw-semibold">PIN</label>
-                                <input type="text" class="form-control" value="{{ $enrollmentPin }}" readonly>
-                            </div>
-                            <div class="col-6">
-                                <label class="form-label fw-semibold">Retries</label>
-                                <input type="number" min="1" max="15" name="retry" class="form-control @error('retry') is-invalid @enderror" value="{{ old('retry', 3) }}">
-                                @error('retry')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                            </div>
-                        </div>
-
-                        <div class="form-check mt-3">
-                            <input type="hidden" name="overwrite" value="0">
-                            <input class="form-check-input" type="checkbox" name="overwrite" value="1" id="overwriteBiometric" {{ old('overwrite', '1') === '1' ? 'checked' : '' }}>
-                            <label class="form-check-label" for="overwriteBiometric">
-                                Overwrite existing biometric on device if present
-                            </label>
-                        </div>
-
-                        @error('enrollment')
-                            <div class="alert alert-danger mt-3 mb-0">{{ $message }}</div>
-                        @enderror
-
-                        <div class="employee-form-note mt-3">
-                            The device user must stand at the selected terminal and complete the prompt. The captured template will be stored automatically when the device uploads it back to ADMS.
-                        </div>
-
-                        <button type="submit" class="btn btn-success w-100 mt-3">
-                            <i class="bi bi-fingerprint"></i> Start Enrollment
-                        </button>
-                    </form>
-                @endif
+                @include('admin.partials.enroll-link', preg_match('/^[1-9][0-9]{0,23}$/D', (string) $employee->employee_id) ? ['badge' => $employee->employee_id] : [])
             </div>
         </div>
 
@@ -675,29 +593,5 @@
         </div>
     </div>
 </div>
-
-@include('admin.partials.biometric-enrollment-visualizer', ['modalId' => 'employeeBiometricEnrollmentModal'])
-
-@push('extra_js')
-<script>
-const biometricTypeSelect = document.getElementById('biometricType');
-const fingerIndexGroup = document.getElementById('fingerIndexGroup');
-
-if (biometricTypeSelect && fingerIndexGroup) {
-    const syncBiometricFormState = () => {
-        fingerIndexGroup.style.display = biometricTypeSelect.value === 'fingerprint' ? '' : 'none';
-    };
-
-    biometricTypeSelect.addEventListener('change', syncBiometricFormState);
-    syncBiometricFormState();
-}
-
-window.initBiometricEnrollmentVisualizer?.({
-    formSelector: '#employeeBiometricEnrollmentForm',
-    typeSelector: '#biometricType',
-    modalId: 'employeeBiometricEnrollmentModal',
-});
-</script>
-@endpush
 
 @endsection

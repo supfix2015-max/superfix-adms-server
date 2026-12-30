@@ -28,9 +28,10 @@ class CredentialController extends Controller
     public function index()
     {
         $employees = Employee::query()
-            ->orderBy('name')
             ->orderBy('employee_id')
-            ->get();
+            ->get()
+            ->sortBy(fn (Employee $employee): string => mb_strtolower($employee->display_name))
+            ->values();
 
         $credentials = $employees
             ->flatMap(fn (Employee $employee): array => $this->credentialRowsFor($employee))

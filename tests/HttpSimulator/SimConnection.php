@@ -56,6 +56,8 @@ final class SimConnection extends SqlServerConnection
     {
         $pdo->sqliteCreateFunction('SIM_HASH', static fn ($v) => $v === null ? null : strtoupper(hash('sha256', (string) $v)), 1);
         $pdo->sqliteCreateFunction('DATALENGTH', static fn ($v) => $v === null ? null : 2 * strlen((string) $v), 1);
+        $pdo->sqliteCreateFunction('year', static fn ($d) => (int) substr((string) $d, 0, 4));
+        $pdo->sqliteCreateFunction('month', static fn ($d) => (int) substr((string) $d, 5, 2));
         $pdo->sqliteCreateFunction('json_value', static function ($json, $path) {
             $v = json_decode((string) $json, true);
             preg_match_all('/"([^"]+)"/', (string) $path, $m);

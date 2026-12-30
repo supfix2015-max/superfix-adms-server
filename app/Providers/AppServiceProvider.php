@@ -14,6 +14,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->scoped(\App\Services\EmployeeNames::class);
+
         // AT2 runs behind the Coolify TLS reverse proxy and may be tagged
         // APP_ENV=staging. Generate secure Laravel links for that exact
         // HTTPS app URL even when PHP receives proxy-to-container HTTP.

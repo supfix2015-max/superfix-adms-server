@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\EmployeeNames;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -161,6 +162,12 @@ class Employee extends Model
         return trim("{$firstName} {$lastName}");
     }
 
+    /** For pages and exports. Devices and stored records keep using name and sync_name. */
+    public function getDisplayNameAttribute(): string
+    {
+        return app(EmployeeNames::class)->of($this);
+    }
+
     public function getFirstNameAttribute(): string
     {
         return Str::of($this->full_name)->before(' ')->value();
@@ -248,7 +255,8 @@ class Employee extends Model
             $builder->where('name', 'like', "%{$search}%")
                 ->orWhere('employee_id', 'like', "%{$search}%")
                 ->orWhere('uid', 'like', "%{$search}%")
-                ->orWhere('card_no', 'like', "%{$search}%");
+                ->orWhere('card_no', 'like', "%{$search}%")
+                ->orWhereIn('employee_id', app(EmployeeNames::class)->matching($search));
         });
     }
 

@@ -52,7 +52,7 @@
                         <option value="">All Employees</option>
                         @foreach($employees as $emp)
                             <option value="{{ $emp->id }}" {{ (string) ($filters['employee_id'] ?? '') === (string) $emp->id ? 'selected' : '' }}>
-                                {{ $emp->full_name }}
+                                {{ $emp->display_name }} ({{ $emp->employee_id ?? 'archived' }})
                             </option>
                         @endforeach
                     </select>
@@ -116,9 +116,10 @@
                                 <td>{{ $log->device?->name ?? 'Unknown Device' }}</td>
                                 <td>
                                     @if($log->employee && ! $log->employee->trashed())
-                                        <a href="{{ route('admin.employees.show', $log->employee) }}">{{ $log->employee->full_name }}</a>
+                                        <a href="{{ route('admin.employees.show', $log->employee) }}">{{ $log->employee->display_name }}</a>
+                                        <div class="small text-muted">{{ $log->employee_code }}</div>
                                     @elseif($log->employee)
-                                        <span>{{ $log->employee->full_name }} (deleted)</span>
+                                        <span>{{ $log->employee->display_name }} (deleted)</span>
                                     @else
                                         <span class="text-danger">{{ $log->employee_code ?? 'Unknown' }}</span>
                                     @endif

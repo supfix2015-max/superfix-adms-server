@@ -32,13 +32,12 @@ class AdminCredentialsPageTest extends TestCase
 
         $response->assertOk();
         $response->assertSee('Configured Credentials', false);
-        $response->assertSee('Online Biometric Enrollment', false);
-        $response->assertSee('Queueing the enrollment command', false);
-        $response->assertSee('credentialBiometricEnrollmentModal', false);
+        $response->assertSee('Fingerprint Enrollment', false);
         $response->assertSee('John Doe', false);
         $response->assertSee('Jane Doe', false);
         $response->assertSee(route('admin.credentials.store'), false);
-        $response->assertSee(route('admin.credentials.biometric-enrollment'), false);
+        $response->assertSee(route('admin.biometrics.enrollment'), false);
+        $response->assertDontSee(route('admin.credentials.biometric-enrollment'), false);
     }
 
     public function test_store_updates_employee_card_credential_fields(): void

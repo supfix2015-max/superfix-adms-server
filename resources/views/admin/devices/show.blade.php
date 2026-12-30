@@ -148,7 +148,7 @@
                             <tbody>
                                 @forelse($device->attendanceLogs as $log)
                                     <tr>
-                                        <td>{{ $log->employee?->full_name ?? $log->employee_code ?? 'Unmatched' }}</td>
+                                        <td>{{ $log->employee?->display_name ?? $log->employee_code ?? 'Unmatched' }}</td>
                                         <td>{{ $log->log_time?->format('Y-m-d H:i:s') ?? '-' }}</td>
                                         <td>{{ ucfirst($log->log_type ?? 'unknown') }}</td>
                                         <td>
@@ -244,7 +244,7 @@
                                 @forelse($recentEmployees as $employee)
                                     <tr>
                                         <td><code>{{ $employee->employee_id }}</code></td>
-                                        <td>{{ $employee->name }}</td>
+                                        <td>{{ $employee->display_name }}</td>
                                         <td>{{ $employee->uid ?? '-' }}</td>
                                         <td>{{ $employee->card_no ?? '-' }}</td>
                                         <td>{{ $employee->updated_at?->format('Y-m-d H:i:s') ?? '-' }}</td>

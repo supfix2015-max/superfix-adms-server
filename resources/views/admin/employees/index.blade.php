@@ -89,7 +89,7 @@
                             <tr>
                                 <td><code>{{ $employee->employee_id ?? 'ARCHIVED' }}</code></td>
                                 <td>
-                                    <div class="fw-semibold">{{ $employee->sync_name ?: $employee->full_name }}</div>
+                                    <div class="fw-semibold">{{ $employee->display_name }}</div>
                                     <div class="small">{{ $employee->phone ?? 'No phone number' }}</div>
                                 </td>
                                 <td>{{ $employee->email ?? '-' }}</td>
